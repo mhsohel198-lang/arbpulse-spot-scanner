@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, BarChart3, Lock, Radar, Wifi, WifiOff } from 'lucide-react';
+import { Activity, ArrowLeft, BarChart3, Lock, Radar, Wifi, WifiOff } from 'lucide-react';
 import {
   ArbitrageOpportunity,
   ExchangeMetaInfo,
@@ -13,8 +13,15 @@ import { L2OrderBookModal } from './components/L2OrderBookModal';
 
 type DrawerTab = 'scanner' | 'analytics' | 'health';
 
+const TAB_LABELS: Record<DrawerTab, string> = {
+  scanner: 'Spot Scanner',
+  analytics: 'Scan Analytics',
+  health: 'Scanner Health',
+};
+
 export default function App() {
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab>('scanner');
+  const [tabHistory, setTabHistory] = useState<DrawerTab[]>(['scanner']);
   const [config, setConfig] = useState<ScannerConfig | null>(null);
   const [exchanges, setExchanges] = useState<ExchangeMetaInfo[]>([]);
   const [phase2Locked, setPhase2Locked] = useState<string[]>([]);
@@ -31,6 +38,48 @@ export default function App() {
   const [l2Opp, setL2Opp] = useState<ArbitrageOpportunity | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+
+  const navigateTab = (next: DrawerTab) => {
+    if (next === activeDrawer) return;
+    setActiveDrawer(next);
+    setTabHistory((prev) => [...prev.slice(-19), next]);
+    try {
+      window.history.pushState({ tab: next }, '', `#${next}`);
+    } catch {
+      // ignore sandboxed iframe history restrictions
+    }
+  };
+
+  const canGoBack = tabHistory.length > 1;
+  const previousTab: DrawerTab | null = canGoBack ? tabHistory[tabHistory.length - 2] : null;
+
+  const goBackTab = () => {
+    if (tabHistory.length <= 1) return;
+    const nextHistory = tabHistory.slice(0, -1);
+    const prevTab = nextHistory[nextHistory.length - 1];
+    setTabHistory(nextHistory);
+    setActiveDrawer(prevTab);
+  };
+
+  // Sync browser / mobile hardware Back button with tab navigation
+  useEffect(() => {
+    const onPopState = (ev: PopStateEvent) => {
+      const stateTab = ev.state?.tab as DrawerTab | undefined;
+      if (stateTab && stateTab in TAB_LABELS) {
+        setActiveDrawer(stateTab);
+        setTabHistory((prev) => (prev.length > 1 ? prev.slice(0, -1) : [stateTab]));
+      } else {
+        setTabHistory((prev) => {
+          if (prev.length <= 1) return prev;
+          const next = prev.slice(0, -1);
+          setActiveDrawer(next[next.length - 1]);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Initial metadata + config load
   useEffect(() => {
@@ -134,6 +183,16 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0b101b]/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
+            {canGoBack && previousTab && (
+              <button
+                onClick={goBackTab}
+                title={`Back to ${TAB_LABELS[previousTab]}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#090d16] px-2.5 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 transition"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Back</span>
+              </button>
+            )}
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-500/15 ring-1 ring-emerald-500/40">
               <Radar className="h-5 w-5 text-emerald-400" />
             </div>
@@ -154,7 +213,7 @@ export default function App() {
           {/* Three Main Drawers */}
           <nav className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-1">
             <button
-              onClick={() => setActiveDrawer('scanner')}
+              onClick={() => navigateTab('scanner')}
               className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'scanner'
                   ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
@@ -165,7 +224,7 @@ export default function App() {
               Spot Scanner
             </button>
             <button
-              onClick={() => setActiveDrawer('analytics')}
+              onClick={() => navigateTab('analytics')}
               className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'analytics'
                   ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
@@ -176,7 +235,7 @@ export default function App() {
               Scan Analytics
             </button>
             <button
-              onClick={() => setActiveDrawer('health')}
+              onClick={() => navigateTab('health')}
               className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'health'
                   ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
@@ -205,6 +264,17 @@ export default function App() {
 
       {/* Active Drawer Content */}
       <main className="mx-auto max-w-[1600px] px-4 py-5">
+        {canGoBack && previousTab && activeDrawer !== 'scanner' && (
+          <div className="mb-3">
+            <button
+              onClick={goBackTab}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0f1623] px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to {TAB_LABELS[previousTab]}
+            </button>
+          </div>
+        )}
         {activeDrawer === 'scanner' && config && (
           <SpotScannerView
             config={config}
