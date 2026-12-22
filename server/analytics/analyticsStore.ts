@@ -2,7 +2,7 @@
  * 24-Hour In-Memory Scan Analytics Store.
  * Tracks profitable opportunities with 5-minute deduplication and 48h retention.
  */
-import { ArbitrageOpportunity } from '../core/models';
+import { ArbitrageOpportunity, CompletedOpportunityRecord } from '../core/models';
 
 interface OpportunityEvent {
   ts: number; // unix seconds
@@ -24,10 +24,21 @@ export function formatUtcHourBucket(unixSeconds: number): string {
   return `${yyyy}-${mm}-${dd} ${hh}:00`;
 }
 
+function csvEscape(val: string | number | boolean | null | undefined): string {
+  if (val === null || val === undefined) return '';
+  const s = String(val);
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
 export class AnalyticsStore {
   private events: OpportunityEvent[] = [];
   private dedupCache = new Map<string, number>();
   private dedupWindowSec: number;
+  private completedHistory: CompletedOpportunityRecord[] = [];
+  private maxCompletedRecords = 1000;
 
   constructor(dedupWindowSec = 300) {
     this.dedupWindowSec = dedupWindowSec;
@@ -65,6 +76,130 @@ export class AnalyticsStore {
     }
 
     return inserted;
+  }
+
+  public recordCompleted(
+    records: CompletedOpportunityRecord[],
+    nowSec = Date.now() / 1000,
+  ): number {
+    if (records.length === 0) return 0;
+    let added = 0;
+    for (const rec of records) {
+      if (rec.peak_net_pct <= 0) continue;
+      this.completedHistory.unshift(rec);
+      added += 1;
+    }
+    if (added > 0) {
+      const cutoff = nowSec - 48 * 3600;
+      this.completedHistory = this.completedHistory
+        .filter((r) => r.vanished_at >= cutoff)
+        .slice(0, this.maxCompletedRecords);
+    }
+    return added;
+  }
+
+  public clearCompletedHistory(): void {
+    this.completedHistory = [];
+  }
+
+  public getCompletedHistory(limit = 250) {
+    const all = this.completedHistory;
+    const total = all.length;
+    let sumLifetime = 0;
+    let maxExecProfit = 0;
+    let target50Hits = 0;
+    let target100Hits = 0;
+    const pairCounts = new Map<string, { count: number; avgLifetime: number; maxProfit: number }>();
+
+    for (const r of all) {
+      sumLifetime += r.lifetime_sec;
+      if (r.peak_exec_profit_usd > maxExecProfit) maxExecProfit = r.peak_exec_profit_usd;
+      if (r.target_50_met) target50Hits += 1;
+      if (r.target_100_met) target100Hits += 1;
+      const cur = pairCounts.get(r.pair);
+      if (!cur) {
+        pairCounts.set(r.pair, {
+          count: 1,
+          avgLifetime: r.lifetime_sec,
+          maxProfit: r.peak_exec_profit_usd,
+        });
+      } else {
+        cur.avgLifetime = (cur.avgLifetime * cur.count + r.lifetime_sec) / (cur.count + 1);
+        cur.count += 1;
+        if (r.peak_exec_profit_usd > cur.maxProfit) cur.maxProfit = r.peak_exec_profit_usd;
+      }
+    }
+
+    const topRepeatingPairs = Array.from(pairCounts.entries())
+      .map(([pair, info]) => ({
+        pair,
+        count: info.count,
+        avg_lifetime_sec: Math.round(info.avgLifetime),
+        max_exec_profit_usd: Math.round(info.maxProfit * 100) / 100,
+      }))
+      .sort((a, b) => b.count - a.count || b.max_exec_profit_usd - a.max_exec_profit_usd)
+      .slice(0, 10);
+
+    return {
+      total_completed: total,
+      avg_lifetime_sec: total > 0 ? Math.round(sumLifetime / total) : 0,
+      max_exec_profit_usd: Math.round(maxExecProfit * 100) / 100,
+      target_50_hits: target50Hits,
+      target_100_hits: target100Hits,
+      top_repeating_pairs: topRepeatingPairs,
+      records: all.slice(0, Math.max(1, Math.min(limit, 1000))),
+    };
+  }
+
+  public exportCompletedCsv(): string {
+    const headers = [
+      'Pair',
+      'Buy Exchange',
+      'Sell Exchange',
+      'Best Chain',
+      'Transfer ETA (min)',
+      'First Seen (UTC)',
+      'Vanished (UTC)',
+      'Lifetime (sec)',
+      'Peak Net %',
+      'Last Net %',
+      'Peak Exec Profit ($)',
+      'Last Exec Profit ($)',
+      'Peak Exec Qty (USDT)',
+      'Peak Score',
+      'Best Grade',
+      'Spread Stability',
+      '$50 Target Met',
+      '$100 Target Met',
+      'Samples',
+    ];
+    const lines = [headers.join(',')];
+    for (const r of this.completedHistory) {
+      lines.push(
+        [
+          csvEscape(r.pair),
+          csvEscape(r.buy_exchange_name || r.buy_exchange),
+          csvEscape(r.sell_exchange_name || r.sell_exchange),
+          csvEscape(r.best_chain ?? ''),
+          csvEscape(r.transfer_eta_min ?? ''),
+          csvEscape(new Date(r.first_seen_at * 1000).toISOString()),
+          csvEscape(new Date(r.vanished_at * 1000).toISOString()),
+          csvEscape(r.lifetime_sec),
+          csvEscape(r.peak_net_pct),
+          csvEscape(r.last_net_pct),
+          csvEscape(r.peak_exec_profit_usd.toFixed(2)),
+          csvEscape(r.last_exec_profit_usd.toFixed(2)),
+          csvEscape(r.peak_executable_qty_usdt.toFixed(2)),
+          csvEscape(r.peak_score),
+          csvEscape(r.best_grade),
+          csvEscape(r.spread_stability_score),
+          csvEscape(r.target_50_met ? 'Yes' : 'No'),
+          csvEscape(r.target_100_met ? 'Yes' : 'No'),
+          csvEscape(r.samples_count),
+        ].join(','),
+      );
+    }
+    return lines.join('\r\n') + '\r\n';
   }
 
   public get24hSummary(nowSec = Date.now() / 1000) {

@@ -121,11 +121,14 @@ class ScannerState {
   }
 
   public runScanOnce(broadcast = true) {
-    const { opportunities, stats } = this.engine.scan(this.config);
+    const { opportunities, stats, vanished } = this.engine.scan(this.config);
     this.latestOpportunities = opportunities;
     this.latestStats = stats;
     this.lastScanTs = Date.now() / 1000;
     this.analytics.recordOpportunities(opportunities, this.lastScanTs);
+    if (vanished.length > 0) {
+      this.analytics.recordCompleted(vanished, this.lastScanTs);
+    }
 
     const payload = {
       type: 'scan_update',
@@ -256,6 +259,27 @@ app.get('/api/orderbook/:exchangeId/:base/:quote', async (req, res) => {
 
 app.get('/api/analytics', (_req, res) => {
   res.json(state.analytics.get24hSummary());
+});
+
+app.get('/api/history', (req, res) => {
+  const limit = Number(req.query.limit) || 250;
+  res.json(state.analytics.getCompletedHistory(limit));
+});
+
+app.get('/api/history/export.csv', (_req, res) => {
+  const csv = state.analytics.exportCompletedCsv();
+  const dateStamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="arbpulse-completed-history-${dateStamp}.csv"`,
+  );
+  res.send(csv);
+});
+
+app.delete('/api/history', (_req, res) => {
+  state.analytics.clearCompletedHistory();
+  res.json({ cleared: true });
 });
 
 app.get('/api/health', (_req, res) => {

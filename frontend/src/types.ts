@@ -20,6 +20,7 @@ export interface ScannerConfig {
   trade_size_usd: number;
   quote_currencies: string[];
   pinned_ids: string[];
+  watchlist_pairs: string[];
   blacklisted_pairs: string[];
 }
 
@@ -39,6 +40,7 @@ export interface ChainPathInfo {
   withdraw_fee_usd: number | null;
   contract_verified: boolean;
   speed: 'fast' | 'medium' | 'slow';
+  eta_min?: number;
   is_best: boolean;
 }
 
@@ -62,6 +64,7 @@ export interface ArbitrageOpportunity {
   shared_chains: string[];
   chain_paths?: ChainPathInfo[];
   best_chain: string | null;
+  transfer_eta_min?: number | null;
   strict_chain_match: boolean;
   buy_price: number;
   sell_price: number;
@@ -73,6 +76,8 @@ export interface ArbitrageOpportunity {
   net_pct: number;
   break_even_pct: number;
   trend: 'up' | 'down' | 'flat';
+  spread_stability_score?: number;
+  spread_stability_label?: 'Steady' | 'Moderate' | 'Volatile';
   taker_fee_pct: number;
   transfer_fee_usd: number;
   net_profit_usd: number;
@@ -102,6 +107,48 @@ export interface ArbitrageOpportunity {
   best_grade?: 'S' | 'A' | 'B' | 'C';
   best_reasons?: string[];
   detected_at: number;
+}
+
+export interface CompletedOpportunityRecord {
+  id: string;
+  pair: string;
+  base: string;
+  quote: string;
+  buy_exchange: string;
+  buy_exchange_name: string;
+  sell_exchange: string;
+  sell_exchange_name: string;
+  best_chain: string | null;
+  transfer_eta_min: number | null;
+  first_seen_at: number;
+  vanished_at: number;
+  lifetime_sec: number;
+  peak_net_pct: number;
+  last_net_pct: number;
+  peak_exec_profit_usd: number;
+  last_exec_profit_usd: number;
+  peak_executable_qty_usdt: number;
+  peak_score: number;
+  best_grade: 'S' | 'A' | 'B' | 'C';
+  spread_stability_score: number;
+  target_50_met: boolean;
+  target_100_met: boolean;
+  samples_count: number;
+}
+
+export interface CompletedHistoryResponse {
+  total_completed: number;
+  avg_lifetime_sec: number;
+  max_exec_profit_usd: number;
+  target_50_hits: number;
+  target_100_hits: number;
+  top_repeating_pairs: {
+    pair: string;
+    count: number;
+    avg_lifetime_sec: number;
+    max_exec_profit_usd: number;
+  }[];
+  records: CompletedOpportunityRecord[];
 }
 
 export interface ScanStats {

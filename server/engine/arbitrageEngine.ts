@@ -7,6 +7,7 @@ import {
   ArbitrageOpportunity,
   ChainPathInfo,
   CoinWalletStatus,
+  CompletedOpportunityRecord,
   ScannerConfig,
   ScanStats,
   TickerData,
@@ -38,7 +39,86 @@ const FAST_CHAINS = new Set([
   'OPTIMISM',
   'XRP',
   'SUI',
+  'ALGO',
+  'XLM',
+  'NEAR',
+  'APT',
+  'SEI',
 ]);
+
+/** Typical exchange-to-exchange deposit confirmation ETA in minutes */
+const CHAIN_ETA_MIN: Record<string, number> = {
+  SOL: 1,
+  SUI: 1,
+  XRP: 1,
+  XLM: 1,
+  ALGO: 1,
+  NEAR: 1,
+  APT: 1,
+  SEI: 1,
+  HBAR: 1,
+  EOS: 1,
+  TON: 1.5,
+  TRC20: 2,
+  TRX: 2,
+  ARBITRUM: 2,
+  ARB: 2,
+  BASE: 2,
+  OPTIMISM: 2,
+  OP: 2,
+  AVAX: 2,
+  AVAXC: 2,
+  BEP20: 2.5,
+  BSC: 2.5,
+  POLYGON: 3,
+  MATIC: 3,
+  FTM: 2,
+  LINEA: 3,
+  SCROLL: 3,
+  ZKSYNC: 3,
+  MANTLE: 3,
+  CELO: 2,
+  DOT: 4,
+  ATOM: 3,
+  ADA: 6,
+  DOGE: 6,
+  LTC: 8,
+  BCH: 10,
+  ERC20: 8,
+  ETH: 8,
+  BTC: 20,
+};
+
+export function estimateChainEtaMin(network: string | null): number {
+  if (!network) return 6;
+  const key = network.toUpperCase();
+  return CHAIN_ETA_MIN[key] ?? (FAST_CHAINS.has(key) ? 2 : 5);
+}
+
+export function computeSpreadStability(samples: number[]): {
+  score: number;
+  label: 'Steady' | 'Moderate' | 'Volatile';
+} {
+  if (samples.length < 2) {
+    return { score: 55, label: 'Moderate' };
+  }
+  const n = samples.length;
+  const mean = samples.reduce((acc, v) => acc + v, 0) / n;
+  const variance = samples.reduce((acc, v) => acc + (v - mean) ** 2, 0) / n;
+  const stdDev = Math.sqrt(variance);
+  const cv = stdDev / Math.max(Math.abs(mean), 0.05);
+
+  const peak = Math.max(...samples);
+  const current = samples[n - 1];
+  const collapsePenalty = peak > 0 && current < peak * 0.55 ? 25 : 0;
+  const sampleConfidenceBonus = Math.min(12, (n - 1) * 2);
+
+  const raw = 90 - cv * 85 - collapsePenalty + sampleConfidenceBonus;
+  const score = Math.max(5, Math.min(100, Math.round(raw)));
+  const label: 'Steady' | 'Moderate' | 'Volatile' =
+    score >= 75 ? 'Steady' : score >= 45 ? 'Moderate' : 'Volatile';
+  return { score, label };
+}
 
 const LEVERAGED_TOKEN_RE = /(?:[2-5][LS]|BULL|BEAR|3X|5X)$/;
 
@@ -72,6 +152,8 @@ export class ArbitrageEngine {
   private lastSellTrend = new Map<string, 'up' | 'down' | 'flat'>();
   private firstSeenAt = new Map<string, number>();
   private persistenceTicks = new Map<string, number>();
+  private spreadHistory = new Map<string, number[]>();
+  private activeSnapshots = new Map<string, CompletedOpportunityRecord>();
   public lastCollisionCount = 0;
   public lastScanTs: number = Date.now() / 1000;
 
@@ -88,7 +170,11 @@ export class ArbitrageEngine {
   public scan(
     config: ScannerConfig,
     nowSec = Date.now() / 1000,
-  ): { opportunities: ArbitrageOpportunity[]; stats: ScanStats } {
+  ): {
+    opportunities: ArbitrageOpportunity[];
+    stats: ScanStats;
+    vanished: CompletedOpportunityRecord[];
+  } {
     const nowMs = Math.floor(nowSec * 1000);
     this.lastScanTs = nowSec;
 
@@ -281,7 +367,7 @@ export class ArbitrageEngine {
           }
           this.prevSellPrice.set(oppId, s.bid);
 
-          // Trend vs previous scan
+          // Trend & Spread Stability vs previous scans
           const prev = this.prevNetPct.get(oppId);
           let trend: 'up' | 'down' | 'flat';
           if (prev === undefined || Math.abs(netPct - prev) < 0.005) {
@@ -292,6 +378,17 @@ export class ArbitrageEngine {
             trend = 'down';
           }
           this.prevNetPct.set(oppId, netPct);
+
+          let history = this.spreadHistory.get(oppId);
+          if (!history) {
+            history = [];
+            this.spreadHistory.set(oppId, history);
+          }
+          history.push(netPct);
+          if (history.length > 20) history.shift();
+          const stability = computeSpreadStability(history);
+
+          const transferEtaMin = bestChain ? estimateChainEtaMin(bestChain) : null;
 
           // Real L1 / L2 / L3 Order Book Liquidity & $50 / $100 Profit Target Simulation
           const buyBook = this.depthCache?.getFresh(b.exchange, sym) ?? null;
@@ -365,7 +462,7 @@ export class ArbitrageEngine {
             isOutlier,
           });
 
-          opportunities.push({
+          const oppObj: ArbitrageOpportunity = {
             id: oppId,
             pair: sym,
             base: b.base,
@@ -385,6 +482,7 @@ export class ArbitrageEngine {
             shared_chains: sharedChains,
             chain_paths: chainPaths,
             best_chain: bestChain,
+            transfer_eta_min: transferEtaMin,
             strict_chain_match: strictOk,
             buy_price: b.ask,
             sell_price: s.bid,
@@ -396,6 +494,8 @@ export class ArbitrageEngine {
             net_pct: roundTo(netPct, 3),
             break_even_pct: breakEvenPct,
             trend,
+            spread_stability_score: stability.score,
+            spread_stability_label: stability.label,
             taker_fee_pct: roundTo(takerFeePct, 3),
             transfer_fee_usd: transferFeeUsd,
             net_profit_usd: netProfitUsd,
@@ -425,12 +525,74 @@ export class ArbitrageEngine {
             best_grade: best.grade,
             best_reasons: best.reasons,
             detected_at: nowSec,
-          });
+          };
+
+          opportunities.push(oppObj);
+
+          // Update active snapshot for completed-opportunity history tracking
+          if (!isCollision) {
+            const existingSnap = this.activeSnapshots.get(oppId);
+            if (!existingSnap) {
+              this.activeSnapshots.set(oppId, {
+                id: oppId,
+                pair: sym,
+                base: b.base,
+                quote: b.quote,
+                buy_exchange: b.exchange,
+                buy_exchange_name: bMeta.name,
+                sell_exchange: s.exchange,
+                sell_exchange_name: sMeta.name,
+                best_chain: bestChain,
+                transfer_eta_min: transferEtaMin,
+                first_seen_at: firstSeen,
+                vanished_at: nowSec,
+                lifetime_sec: lifetimeSec,
+                peak_net_pct: oppObj.net_pct,
+                last_net_pct: oppObj.net_pct,
+                peak_exec_profit_usd: sim.max_executable_profit_usd,
+                last_exec_profit_usd: sim.max_executable_profit_usd,
+                peak_executable_qty_usdt: sim.executable_qty_usdt,
+                peak_score: best.score,
+                best_grade: best.grade,
+                spread_stability_score: stability.score,
+                target_50_met: sim.target_50_feasible,
+                target_100_met: sim.target_100_feasible,
+                samples_count: 1,
+              });
+            } else {
+              existingSnap.vanished_at = nowSec;
+              existingSnap.lifetime_sec = lifetimeSec;
+              existingSnap.last_net_pct = oppObj.net_pct;
+              existingSnap.last_exec_profit_usd = sim.max_executable_profit_usd;
+              existingSnap.spread_stability_score = stability.score;
+              existingSnap.samples_count += 1;
+              if (bestChain) {
+                existingSnap.best_chain = bestChain;
+                existingSnap.transfer_eta_min = transferEtaMin;
+              }
+              if (oppObj.net_pct > existingSnap.peak_net_pct) {
+                existingSnap.peak_net_pct = oppObj.net_pct;
+              }
+              if (sim.max_executable_profit_usd > existingSnap.peak_exec_profit_usd) {
+                existingSnap.peak_exec_profit_usd = sim.max_executable_profit_usd;
+              }
+              if (sim.executable_qty_usdt > existingSnap.peak_executable_qty_usdt) {
+                existingSnap.peak_executable_qty_usdt = sim.executable_qty_usdt;
+              }
+              if (best.score > existingSnap.peak_score) {
+                existingSnap.peak_score = best.score;
+                existingSnap.best_grade = best.grade;
+              }
+              if (sim.target_50_feasible) existingSnap.target_50_met = true;
+              if (sim.target_100_feasible) existingSnap.target_100_met = true;
+            }
+          }
         }
       }
     }
 
-    // Clean up vanished persistence, lifetime, and price-trend entries
+    // Clean up vanished persistence, lifetime, spread history, and finalize completed opportunities
+    const vanished: CompletedOpportunityRecord[] = [];
     for (const oldId of Array.from(this.persistenceTicks.keys())) {
       if (!seenIds.has(oldId)) {
         this.persistenceTicks.delete(oldId);
@@ -438,12 +600,20 @@ export class ArbitrageEngine {
     }
     for (const oldId of Array.from(this.firstSeenAt.keys())) {
       if (!activeIds.has(oldId)) {
+        const snap = this.activeSnapshots.get(oldId);
+        if (snap) {
+          snap.vanished_at = nowSec;
+          snap.lifetime_sec = Math.max(1, Math.floor(nowSec - snap.first_seen_at));
+          vanished.push(snap);
+          this.activeSnapshots.delete(oldId);
+        }
         this.firstSeenAt.delete(oldId);
         this.prevBuyPrice.delete(oldId);
         this.prevSellPrice.delete(oldId);
         this.lastBuyTrend.delete(oldId);
         this.lastSellTrend.delete(oldId);
         this.prevNetPct.delete(oldId);
+        this.spreadHistory.delete(oldId);
       }
     }
 
@@ -475,6 +645,7 @@ export class ArbitrageEngine {
     return {
       opportunities,
       stats,
+      vanished,
     };
   }
 
@@ -550,6 +721,7 @@ export class ArbitrageEngine {
           withdraw_fee_usd: feeUsd,
           contract_verified: contractVerified,
           speed,
+          eta_min: estimateChainEtaMin(netName),
           is_best: false,
         });
       }

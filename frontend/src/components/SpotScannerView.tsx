@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Ban,
   Bell,
+  Bookmark,
   BookOpen,
   ChevronDown,
   ChevronUp,
@@ -15,11 +16,14 @@ import {
   Pause,
   Pin,
   Play,
+  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Star,
   Trophy,
+  X,
 } from 'lucide-react';
 import {
   AntiSpoofLevel,
@@ -71,9 +75,101 @@ type SortKey =
   | 'buy_price'
   | 'cap_50_value'
   | 'cap_100_value'
-  | 'lifetime_sec';
+  | 'lifetime_sec'
+  | 'spread_stability_score';
 
-type QuickMode = 'all' | 'best' | 'target50' | 'target100';
+type QuickMode = 'all' | 'best' | 'target50' | 'target100' | 'watchlist';
+
+interface SavedPreset {
+  id: string;
+  name: string;
+  builtIn?: boolean;
+  quickMode?: QuickMode;
+  patch: Partial<ScannerConfig>;
+}
+
+const CUSTOM_PRESETS_KEY = 'arbpulse_custom_presets_v1';
+
+const BUILTIN_PRESETS: SavedPreset[] = [
+  {
+    id: 'builtin_all',
+    name: 'All Markets',
+    builtIn: true,
+    quickMode: 'all',
+    patch: {
+      hide_collisions: true,
+      open_wallets_only: true,
+      include_transfer_fee: true,
+      filter_transit_risk: false,
+      break_even_met: false,
+      hide_thin_books: false,
+      strict_same_chain: false,
+      anti_spoof: 'off',
+      min_net_pct: 0.2,
+      max_spread_pct: 50,
+    },
+  },
+  {
+    id: 'builtin_safe_100',
+    name: 'Safe $100+',
+    builtIn: true,
+    quickMode: 'target100',
+    patch: {
+      hide_collisions: true,
+      open_wallets_only: true,
+      include_transfer_fee: true,
+      filter_transit_risk: true,
+      break_even_met: true,
+      hide_thin_books: true,
+      strict_same_chain: true,
+      anti_spoof: 'L2+',
+      min_net_pct: 0.4,
+      trade_size_usd: 2500,
+    },
+  },
+  {
+    id: 'builtin_fast_chain',
+    name: 'Fast Chain Only',
+    builtIn: true,
+    quickMode: 'all',
+    patch: {
+      hide_collisions: true,
+      open_wallets_only: true,
+      include_transfer_fee: true,
+      filter_transit_risk: true,
+      strict_same_chain: true,
+      min_net_pct: 0.3,
+    },
+  },
+  {
+    id: 'builtin_high_spread',
+    name: 'High-Spread Scalp',
+    builtIn: true,
+    quickMode: 'all',
+    patch: {
+      hide_collisions: true,
+      open_wallets_only: true,
+      include_transfer_fee: true,
+      filter_transit_risk: false,
+      strict_same_chain: false,
+      hide_thin_books: false,
+      anti_spoof: 'off',
+      min_net_pct: 1.0,
+      max_spread_pct: 50,
+    },
+  },
+];
+
+function loadCustomPresets(): SavedPreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function formatPrice(p: number): string {
   if (p >= 1000) return p.toFixed(2);
@@ -125,6 +221,11 @@ export const SpotScannerView: React.FC<Props> = ({
   const [sortKey, setSortKey] = useState<SortKey>('best_score');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [nowSec, setNowSec] = useState<number>(() => Date.now() / 1000);
+  const [customPresets, setCustomPresets] = useState<SavedPreset[]>(() => loadCustomPresets());
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [addingPreset, setAddingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [showBlacklistBar, setShowBlacklistBar] = useState(false);
 
   // Tick every second so Lifetime counters run smoothly live until opportunities vanish
   useEffect(() => {
@@ -143,6 +244,58 @@ export const SpotScannerView: React.FC<Props> = ({
 
   const patch = (partial: Partial<ScannerConfig>) => {
     onUpdateConfig({ ...config, ...partial });
+  };
+
+  const applyPreset = (preset: SavedPreset) => {
+    setActivePresetId(preset.id);
+    if (preset.quickMode) setQuickMode(preset.quickMode);
+    patch(preset.patch);
+  };
+
+  const saveCurrentAsPreset = () => {
+    const name = newPresetName.trim();
+    if (!name) return;
+    const nextPreset: SavedPreset = {
+      id: `custom_${Date.now()}`,
+      name,
+      quickMode,
+      patch: {
+        hide_collisions: config.hide_collisions,
+        open_wallets_only: config.open_wallets_only,
+        include_transfer_fee: config.include_transfer_fee,
+        filter_transit_risk: config.filter_transit_risk,
+        break_even_met: config.break_even_met,
+        hide_thin_books: config.hide_thin_books,
+        strict_same_chain: config.strict_same_chain,
+        anti_spoof: config.anti_spoof,
+        min_net_pct: config.min_net_pct,
+        max_spread_pct: config.max_spread_pct,
+        trade_size_usd: config.trade_size_usd,
+        buy_exchanges: [...config.buy_exchanges],
+        sell_exchanges: [...config.sell_exchanges],
+      },
+    };
+    const updated = [...customPresets, nextPreset];
+    setCustomPresets(updated);
+    setActivePresetId(nextPreset.id);
+    setNewPresetName('');
+    setAddingPreset(false);
+    try {
+      localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const deleteCustomPreset = (id: string) => {
+    const updated = customPresets.filter((p) => p.id !== id);
+    setCustomPresets(updated);
+    if (activePresetId === id) setActivePresetId(null);
+    try {
+      localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
   };
 
   const toggleExchange = (side: 'buy' | 'sell', id: string) => {
@@ -179,10 +332,25 @@ export const SpotScannerView: React.FC<Props> = ({
     patch({ pinned_ids: Array.from(set) });
   };
 
+  const watchlistPairs = config.watchlist_pairs || [];
+
+  const toggleWatchlist = (pair: string) => {
+    const set = new Set(watchlistPairs);
+    if (set.has(pair)) set.delete(pair);
+    else set.add(pair);
+    patch({ watchlist_pairs: Array.from(set) });
+  };
+
   const blacklistPair = (pair: string) => {
     const set = new Set(config.blacklisted_pairs);
     set.add(pair);
     patch({ blacklisted_pairs: Array.from(set) });
+  };
+
+  const unblacklistPair = (pair: string) => {
+    const next = config.blacklisted_pairs.filter((p) => p !== pair);
+    patch({ blacklisted_pairs: next });
+    if (next.length === 0) setShowBlacklistBar(false);
   };
 
   const handleSort = (key: SortKey) => {
@@ -212,6 +380,11 @@ export const SpotScannerView: React.FC<Props> = ({
     () => opportunities.filter((o) => o.target_100_feasible).length,
     [opportunities],
   );
+  const watchlistSet = useMemo(() => new Set(watchlistPairs), [watchlistPairs]);
+  const watchlistCount = useMemo(
+    () => opportunities.filter((o) => watchlistSet.has(o.pair)).length,
+    [opportunities, watchlistSet],
+  );
 
   const topBestPicks = useMemo(() => {
     return opportunities
@@ -233,6 +406,8 @@ export const SpotScannerView: React.FC<Props> = ({
       list = list.filter((o) => o.target_50_feasible);
     } else if (quickMode === 'target100') {
       list = list.filter((o) => o.target_100_feasible);
+    } else if (quickMode === 'watchlist') {
+      list = list.filter((o) => watchlistSet.has(o.pair));
     }
 
     list = q
@@ -259,7 +434,7 @@ export const SpotScannerView: React.FC<Props> = ({
       return (((a[sortKey] as number | undefined) ?? 0) - ((b[sortKey] as number | undefined) ?? 0)) * mul;
     });
     return list;
-  }, [opportunities, pairSearch, quickMode, sortKey, sortDir, config.pinned_ids]);
+  }, [opportunities, pairSearch, quickMode, sortKey, sortDir, config.pinned_ids, watchlistSet]);
 
   const filteredExchanges = useMemo(() => {
     const q = exSearch.trim().toLowerCase();
@@ -331,6 +506,83 @@ export const SpotScannerView: React.FC<Props> = ({
 
         {setupExpanded && (
           <div className="space-y-4 p-4">
+            {/* Row 0: Saved Presets Bar */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-[#0b101b] px-3 py-2 text-xs">
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-400">
+                <Bookmark className="h-3.5 w-3.5 text-cyan-400" />
+                Presets:
+              </span>
+              {BUILTIN_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  onClick={() => applyPreset(preset)}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                    activePresetId === preset.id
+                      ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-700/80 bg-[#0f1623] text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  {preset.name}
+                </button>
+              ))}
+              {customPresets.map((preset) => (
+                <span
+                  key={preset.id}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                    activePresetId === preset.id
+                      ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200'
+                      : 'border-slate-700/80 bg-[#0f1623] text-slate-200'
+                  }`}
+                >
+                  <button onClick={() => applyPreset(preset)} className="hover:text-white">
+                    {preset.name}
+                  </button>
+                  <button
+                    onClick={() => deleteCustomPreset(preset.id)}
+                    title="Delete saved preset"
+                    className="text-slate-500 hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+              {addingPreset ? (
+                <span className="inline-flex items-center gap-1">
+                  <input
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') saveCurrentAsPreset();
+                      if (e.key === 'Escape') setAddingPreset(false);
+                    }}
+                    placeholder="Preset name..."
+                    autoFocus
+                    className="w-32 rounded border border-cyan-500/60 bg-[#090d16] px-2 py-0.5 text-[11px] text-white focus:outline-none"
+                  />
+                  <button
+                    onClick={saveCurrentAsPreset}
+                    className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                  >
+                    Save
+                  </button>
+                  <button
+                    onClick={() => setAddingPreset(false)}
+                    className="rounded border border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-400 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ) : (
+                <button
+                  onClick={() => setAddingPreset(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-slate-600 px-2 py-1 text-[11px] text-slate-300 hover:border-emerald-500/60 hover:text-emerald-300"
+                >
+                  <Plus className="h-3 w-3" />
+                  Save Preset
+                </button>
+              )}
+            </div>
+
             {/* Row 1: Filter & Safety Checkboxes (exact match to setting_image.jpg) */}
             <div className="rounded-lg border border-slate-800/80 bg-[#0b101b] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5 text-xs">
@@ -711,14 +963,25 @@ export const SpotScannerView: React.FC<Props> = ({
               >
                 $100+ ✓ ({t100Count})
               </button>
+              <button
+                onClick={() => setQuickMode('watchlist')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  quickMode === 'watchlist'
+                    ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40'
+                    : 'text-slate-400 hover:text-amber-300'
+                }`}
+              >
+                <Star className="h-3 w-3" /> Watchlist ({watchlistCount})
+              </button>
             </div>
 
             {config.blacklisted_pairs.length > 0 && (
               <button
-                onClick={() => patch({ blacklisted_pairs: [] })}
-                className="text-xs text-slate-400 underline hover:text-slate-200"
+                onClick={() => setShowBlacklistBar((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
               >
-                Reset {config.blacklisted_pairs.length} hidden
+                <Ban className="h-3 w-3" />
+                Hidden ({config.blacklisted_pairs.length})
               </button>
             )}
           </div>
@@ -732,6 +995,37 @@ export const SpotScannerView: React.FC<Props> = ({
             />
           </div>
         </div>
+
+        {/* Blacklist Manager Bar */}
+        {showBlacklistBar && config.blacklisted_pairs.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-[#0b101b] px-4 py-2 text-xs">
+            <span className="font-semibold text-rose-300">Blacklisted Pairs:</span>
+            {config.blacklisted_pairs.map((bp) => (
+              <span
+                key={bp}
+                className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-mono text-[11px] text-rose-200"
+              >
+                {bp}
+                <button
+                  onClick={() => unblacklistPair(bp)}
+                  title={`Unhide ${bp}`}
+                  className="text-rose-400 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            <button
+              onClick={() => {
+                patch({ blacklisted_pairs: [] });
+                setShowBlacklistBar(false);
+              }}
+              className="ml-auto text-[11px] text-slate-400 underline hover:text-white"
+            >
+              Clear All
+            </button>
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
@@ -769,7 +1063,7 @@ export const SpotScannerView: React.FC<Props> = ({
                 <th className="px-3 py-3 text-right cursor-pointer hover:text-white" onClick={() => handleSort('lifetime_sec')}>
                   <span className="inline-flex items-center gap-1">
                     <Clock className="h-3 w-3 text-emerald-400" />
-                    Lifetime <ArrowUpDown className="h-3 w-3" />
+                    Lifetime / Stability <ArrowUpDown className="h-3 w-3" />
                   </span>
                 </th>
                 <th className="px-3 py-3 text-right">ACTIONS</th>
@@ -809,7 +1103,10 @@ export const SpotScannerView: React.FC<Props> = ({
 
                       {/* Pair */}
                       <td className="px-3 py-3">
-                        <div className="flex items-baseline gap-1 font-mono">
+                        <div className="flex items-center gap-1 font-mono">
+                          {watchlistSet.has(opp.pair) && (
+                            <Star className="h-3 w-3 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
                           <span className="font-bold text-white">{opp.base}</span>
                           <span className="text-xs text-slate-400">/{opp.quote}</span>
                         </div>
@@ -830,6 +1127,7 @@ export const SpotScannerView: React.FC<Props> = ({
                                     withdraw_fee_usd: null,
                                     contract_verified: false,
                                     speed: 'medium' as const,
+                                    eta_min: undefined,
                                     is_best: net === opp.best_chain || i === 0,
                                   }));
 
@@ -844,8 +1142,9 @@ export const SpotScannerView: React.FC<Props> = ({
                                     p.withdraw_fee_usd !== null
                                       ? ` · Fee ~$${p.withdraw_fee_usd.toFixed(2)}`
                                       : '';
+                                  const etaTxt = p.eta_min !== undefined ? ` · ETA ~${p.eta_min}m` : '';
                                   const contractTxt = p.contract_verified ? ' · Contract Verified' : '';
-                                  const title = `${p.network} (${p.speed} path${feeTxt}${contractTxt})`;
+                                  const title = `${p.network} (${p.speed} path${etaTxt}${feeTxt}${contractTxt})`;
                                   return (
                                     <span
                                       key={p.network}
@@ -861,6 +1160,11 @@ export const SpotScannerView: React.FC<Props> = ({
                                       {p.withdraw_fee_usd !== null && (
                                         <span className="text-[9px] opacity-80">
                                           {' '}${p.withdraw_fee_usd.toFixed(2)}
+                                        </span>
+                                      )}
+                                      {p.eta_min !== undefined && (
+                                        <span className="text-[9px] text-slate-300/80">
+                                          {' '}~{p.eta_min}m
                                         </span>
                                       )}
                                     </span>
@@ -1095,17 +1399,52 @@ export const SpotScannerView: React.FC<Props> = ({
                         </div>
                       </td>
 
-                      {/* Live Lifetime */}
+                      {/* Live Lifetime, Spread Stability & Transfer ETA */}
                       <td className="px-3 py-3 text-right font-mono text-xs whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0b101b] px-2 py-1 text-slate-200">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          {formatLifetime(liveLifetime)}
-                        </span>
+                        <div>
+                          <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0b101b] px-2 py-0.5 text-slate-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                            {formatLifetime(liveLifetime)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px]">
+                          <span
+                            title="Spread stability across recent scans (higher = safer during transfer)"
+                            className={`rounded px-1.5 py-0.5 font-semibold ${
+                              opp.spread_stability_label === 'Steady'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : opp.spread_stability_label === 'Volatile'
+                                ? 'bg-rose-500/15 text-rose-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {opp.spread_stability_label || 'Moderate'} {opp.spread_stability_score ?? 55}%
+                          </span>
+                          {opp.transfer_eta_min !== null && opp.transfer_eta_min !== undefined && (
+                            <span
+                              title={`Estimated deposit confirmation time on ${opp.best_chain || 'chain'}`}
+                              className="text-slate-400"
+                            >
+                              ~{opp.transfer_eta_min}m
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* ACTIONS */}
                       <td className="px-3 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() => toggleWatchlist(opp.pair)}
+                            title={watchlistSet.has(opp.pair) ? 'Remove from Watchlist' : 'Add pair to Watchlist'}
+                            className={`rounded-md p-1.5 transition ${
+                              watchlistSet.has(opp.pair)
+                                ? 'bg-amber-400/20 text-amber-300'
+                                : 'text-slate-400 hover:bg-slate-800 hover:text-amber-300'
+                            }`}
+                          >
+                            <Star className={`h-3.5 w-3.5 ${watchlistSet.has(opp.pair) ? 'fill-amber-400' : ''}`} />
+                          </button>
                           <button
                             onClick={() => togglePin(opp.id)}
                             title={isPinned ? 'Unpin' : 'Pin to top'}
@@ -1125,7 +1464,7 @@ export const SpotScannerView: React.FC<Props> = ({
                           </button>
                           <button
                             onClick={() => blacklistPair(opp.pair)}
-                            title="Hide pair"
+                            title="Hide / Blacklist pair"
                             className="rounded-md p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-400"
                           >
                             <Ban className="h-3.5 w-3.5" />

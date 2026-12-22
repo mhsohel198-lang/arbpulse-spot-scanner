@@ -304,6 +304,7 @@ test('AnalyticsStore deduplicates within 5m window and builds 24h summary', () =
     shared_chains: ['SOL'],
     chain_paths: [],
     best_chain: 'SOL',
+    transfer_eta_min: 1,
     strict_chain_match: true,
     buy_price: 100,
     sell_price: 102,
@@ -315,6 +316,8 @@ test('AnalyticsStore deduplicates within 5m window and builds 24h summary', () =
     net_pct: 1.7,
     break_even_pct: 0.3,
     trend: 'flat' as const,
+    spread_stability_score: 92,
+    spread_stability_label: 'Steady' as const,
     taker_fee_pct: 0.2,
     transfer_fee_usd: 1,
     net_profit_usd: 17,
@@ -359,7 +362,57 @@ test('AnalyticsStore deduplicates within 5m window and builds 24h summary', () =
   assert.equal(summary.exchange_hourly_matrix[0].total_24h, 2);
 });
 
-test('sanitizeConfig filters unknown exchanges and preserves valid settings', () => {
+test('ArbitrageEngine tracks spread stability, transfer ETA, and emits vanished completed history with CSV export', () => {
+  const nowSec = 1_750_000_000;
+  const nowMs = nowSec * 1000;
+
+  const tickerSource: TickerSource = {
+    tickers: {
+      kucoin: {
+        'SOL/USDT': makeTicker('kucoin', 'SOL/USDT', 99.8, 100.0, nowMs, 2_000_000),
+      },
+      gate: {
+        'SOL/USDT': makeTicker('gate', 'SOL/USDT', 102.0, 102.2, nowMs, 2_000_000),
+      },
+    },
+  };
+
+  const engine = new ArbitrageEngine(tickerSource, makeWalletLookup({}));
+  const store = new AnalyticsStore();
+  const cfg = createDefaultConfig(['kucoin', 'gate']);
+
+  // Scan 1..4 with steady spread
+  const s1 = engine.scan(cfg, nowSec);
+  assert.equal(s1.opportunities.length, 1);
+  assert.equal(s1.vanished.length, 0);
+
+  engine.scan(cfg, nowSec + 5);
+  engine.scan(cfg, nowSec + 10);
+  const s4 = engine.scan(cfg, nowSec + 15);
+  assert.equal(s4.opportunities[0].spread_stability_label, 'Steady');
+  assert.ok(s4.opportunities[0].spread_stability_score >= 80);
+
+  // Now close the spread so the opportunity vanishes
+  tickerSource.tickers.gate['SOL/USDT'] = makeTicker('gate', 'SOL/USDT', 99.9, 100.1, (nowSec + 25) * 1000, 2_000_000);
+  const s5 = engine.scan(cfg, nowSec + 25);
+  assert.equal(s5.opportunities.length, 0);
+  assert.equal(s5.vanished.length, 1);
+  assert.equal(s5.vanished[0].pair, 'SOL/USDT');
+  assert.equal(s5.vanished[0].lifetime_sec, 25);
+  assert.equal(s5.vanished[0].samples_count, 4);
+
+  store.recordCompleted(s5.vanished, nowSec + 25);
+  const hist = store.getCompletedHistory();
+  assert.equal(hist.total_completed, 1);
+  assert.equal(hist.avg_lifetime_sec, 25);
+  assert.equal(hist.top_repeating_pairs[0].pair, 'SOL/USDT');
+
+  const csv = store.exportCompletedCsv();
+  assert.ok(csv.startsWith('Pair,Buy Exchange,Sell Exchange,'));
+  assert.ok(csv.includes('SOL/USDT,KuCoin,Gate.io'));
+});
+
+test('sanitizeConfig filters unknown exchanges and preserves valid settings including watchlist', () => {
   const valid = new Set(getAllPublicExchangeIds());
   const def = createDefaultConfig(Array.from(valid));
   const sanitized = sanitizeConfig(
@@ -369,6 +422,7 @@ test('sanitizeConfig filters unknown exchanges and preserves valid settings', ()
       feed_mode: 'invalid_mode',
       min_net_pct: 0.5,
       trade_size_usd: 2500,
+      watchlist_pairs: ['SOL/USDT', 'ETH/USDT'],
     },
     valid,
     def,
@@ -378,4 +432,5 @@ test('sanitizeConfig filters unknown exchanges and preserves valid settings', ()
   assert.equal(sanitized.feed_mode, 'live');
   assert.equal(sanitized.min_net_pct, 0.5);
   assert.equal(sanitized.trade_size_usd, 2500);
+  assert.deepEqual(sanitized.watchlist_pairs, ['SOL/USDT', 'ETH/USDT']);
 });
