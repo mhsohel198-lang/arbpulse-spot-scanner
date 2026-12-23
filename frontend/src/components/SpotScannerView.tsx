@@ -232,6 +232,13 @@ export const SpotScannerView: React.FC<Props> = ({
   const [addingPreset, setAddingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
   const [showBlacklistBar, setShowBlacklistBar] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
+  // Reset to page 1 when filters, search, or sort change
+  useEffect(() => {
+    setPage(1);
+  }, [quickMode, pairSearch, sortKey, sortDir, pageSize, mode]);
 
   // Tick every second so Lifetime counters run smoothly live until opportunities vanish
   useEffect(() => {
@@ -452,6 +459,18 @@ export const SpotScannerView: React.FC<Props> = ({
     });
     return list;
   }, [opportunities, pairSearch, quickMode, sortKey, sortDir, config.pinned_ids, watchlistSet]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredOpps.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const pagedOpps = useMemo(
+    () => filteredOpps.slice(startIdx, startIdx + pageSize),
+    [filteredOpps, startIdx, pageSize],
+  );
+
+  const scrollToTop = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+  const scrollToBottom = () =>
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
 
   const filteredExchanges = useMemo(() => {
     const q = exSearch.trim().toLowerCase();
@@ -1109,14 +1128,14 @@ export const SpotScannerView: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70 text-sm">
-              {filteredOpps.length === 0 ? (
+              {pagedOpps.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="px-4 py-12 text-center text-sm text-slate-400">
                     Waiting for live public exchange feeds or no opportunities match your current filter thresholds...
                   </td>
                 </tr>
               ) : (
-                filteredOpps.map((opp, idx) => {
+                pagedOpps.map((opp, idx) => {
                   const isPinned = config.pinned_ids.includes(opp.id);
                   const buyName = opp.buy_exchange_name || exchangeNameMap[opp.buy_exchange] || opp.buy_exchange;
                   const sellName = opp.sell_exchange_name || exchangeNameMap[opp.sell_exchange] || opp.sell_exchange;
@@ -1127,7 +1146,7 @@ export const SpotScannerView: React.FC<Props> = ({
                       className={`transition hover:bg-[#141e30] ${isPinned ? 'bg-emerald-950/15' : ''}`}
                     >
                       {/* # */}
-                      <td className="px-3 py-3 font-mono text-xs text-slate-500">{idx + 1}</td>
+                      <td className="px-3 py-3 font-mono text-xs text-slate-500">{startIdx + idx + 1}</td>
 
                       {/* Best Arbitrage Score */}
                       <td className="px-3 py-3 font-mono whitespace-nowrap">
@@ -1532,7 +1551,96 @@ export const SpotScannerView: React.FC<Props> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Fast Pagination Controls */}
+        {filteredOpps.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-[#0b101b] px-4 py-2.5 font-mono text-xs">
+            <div className="flex items-center gap-2 text-slate-400">
+              <span>
+                Showing <strong className="text-white">{startIdx + 1}</strong>–
+                <strong className="text-white">{Math.min(startIdx + pageSize, filteredOpps.length)}</strong> of{' '}
+                <strong className="text-emerald-400">{filteredOpps.length}</strong>
+              </span>
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="rounded border border-slate-700 bg-[#0f1623] px-2 py-1 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={250}>250 / page</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  setPage(1);
+                  scrollToTop();
+                }}
+                disabled={safePage <= 1}
+                className="rounded border border-slate-700 bg-[#0f1623] px-2 py-1 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+              >
+                « First
+              </button>
+              <button
+                onClick={() => {
+                  setPage((p) => Math.max(1, p - 1));
+                  scrollToTop();
+                }}
+                disabled={safePage <= 1}
+                className="rounded border border-slate-700 bg-[#0f1623] px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              >
+                ‹ Prev
+              </button>
+              <span className="px-2 text-slate-300">
+                Page <strong className="text-white">{safePage}</strong> / {totalPages}
+              </span>
+              <button
+                onClick={() => {
+                  setPage((p) => Math.min(totalPages, p + 1));
+                  scrollToTop();
+                }}
+                disabled={safePage >= totalPages}
+                className="rounded border border-slate-700 bg-[#0f1623] px-2.5 py-1 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Next ›
+              </button>
+              <button
+                onClick={() => {
+                  setPage(totalPages);
+                  scrollToTop();
+                }}
+                disabled={safePage >= totalPages}
+                className="rounded border border-slate-700 bg-[#0f1623] px-2 py-1 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Last »
+              </button>
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* Floating 1-Tap Scroll Top / Bottom Buttons (Mobile & Desktop) */}
+      <div className="fixed bottom-4 right-4 z-40 flex flex-col gap-2">
+        <button
+          onClick={scrollToTop}
+          title="Jump to Top"
+          aria-label="Scroll to top"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-emerald-500/50 bg-[#0f1623]/95 text-emerald-300 shadow-lg backdrop-blur hover:bg-emerald-500/20 active:scale-95 transition"
+        >
+          <ArrowUp className="h-4 w-4" />
+        </button>
+        <button
+          onClick={scrollToBottom}
+          title="Jump to Bottom"
+          aria-label="Scroll to bottom"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-700 bg-[#0f1623]/95 text-slate-300 shadow-lg backdrop-blur hover:border-cyan-500/50 hover:text-cyan-300 active:scale-95 transition"
+        >
+          <ArrowDown className="h-4 w-4" />
+        </button>
+      </div>
     </div>
   );
 };
