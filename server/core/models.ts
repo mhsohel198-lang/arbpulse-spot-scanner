@@ -73,6 +73,10 @@ export interface ArbitrageOpportunity {
   pair: string;
   base: string;
   quote: string;
+  buy_quote?: string;
+  sell_quote?: string;
+  is_cross_quote?: boolean;
+  quote_fx_rate?: number;
   buy_exchange: string;
   buy_exchange_name: string;
   buy_code: string;
@@ -111,6 +115,11 @@ export interface ArbitrageOpportunity {
   sell_liquidity_usd: number;
   executable_qty_usdt: number;
   max_executable_profit_usd: number;
+  optimal_capital_usd?: number;
+  optimal_roi_pct?: number;
+  buy_slippage_pct?: number;
+  sell_slippage_pct?: number;
+  total_slippage_pct?: number;
   target_20_capital_usd?: number | null;
   target_20_feasible?: boolean;
   target_50_capital_usd: number | null;

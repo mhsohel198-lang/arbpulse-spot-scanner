@@ -33,6 +33,11 @@ export interface LiquiditySimulation {
   sell_liquidity_usd: number;
   executable_qty_usdt: number;
   max_executable_profit_usd: number;
+  optimal_capital_usd: number;
+  optimal_roi_pct: number;
+  buy_slippage_pct: number;
+  sell_slippage_pct: number;
+  total_slippage_pct: number;
   target_20_capital_usd: number | null;
   target_20_feasible: boolean;
   target_50_capital_usd: number | null;
@@ -47,10 +52,14 @@ function round2(v: number): number {
   return Math.round(v * 100) / 100;
 }
 
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
 /**
  * Walks Buy exchange asks & Sell exchange bids level-by-level until the
  * marginal spread no longer covers taker fees, computing real executable
- * liquidity in USDT and exact capital needed for $20, $50 & $100 net profit targets.
+ * liquidity in USDT, optimal capital, slippage %, and exact capital needed for $20, $50 & $100 net profit targets.
  */
 export function simulateOrderBookArbitrage(params: {
   asks: [number, number][];
@@ -69,6 +78,11 @@ export function simulateOrderBookArbitrage(params: {
       sell_liquidity_usd: 0,
       executable_qty_usdt: 0,
       max_executable_profit_usd: 0,
+      optimal_capital_usd: 0,
+      optimal_roi_pct: 0,
+      buy_slippage_pct: 0,
+      sell_slippage_pct: 0,
+      total_slippage_pct: 0,
       target_20_capital_usd: null,
       target_20_feasible: false,
       target_50_capital_usd: null,
@@ -106,6 +120,8 @@ export function simulateOrderBookArbitrage(params: {
 
   let totalCostUsd = 0;
   let totalRevUsd = 0;
+  let totalRawBuyUsd = 0;
+  let totalRawSellUsd = 0;
   let totalBaseQty = 0;
   let grossProfitBeforeTransfer = 0;
 
@@ -158,6 +174,8 @@ export function simulateOrderBookArbitrage(params: {
 
       totalCostUsd += sliceCost;
       totalRevUsd += sliceRev;
+      totalRawBuyUsd += qty * askPx;
+      totalRawSellUsd += qty * bidPx;
       totalBaseQty += qty;
       grossProfitBeforeTransfer += sliceNet;
     }
@@ -192,20 +210,32 @@ export function simulateOrderBookArbitrage(params: {
   const finalTarget100 =
     target100Cap ?? (topNetPct > 0 ? round2(need100Gross / topNetPct) : null);
 
+  const vwapBuyRaw = totalBaseQty > 0 ? totalRawBuyUsd / totalBaseQty : bestAsk;
+  const vwapSellRaw = totalBaseQty > 0 ? totalRawSellUsd / totalBaseQty : bestBid;
+  const buySlippagePct = bestAsk > 0 ? Math.max(0, ((vwapBuyRaw - bestAsk) / bestAsk) * 100) : 0;
+  const sellSlippagePct = bestBid > 0 ? Math.max(0, ((bestBid - vwapSellRaw) / bestBid) * 100) : 0;
+  const optimalCapitalUsd = maxNetProfit > 0 ? round2(totalCostUsd) : 0;
+  const optimalRoiPct = optimalCapitalUsd > 0 ? round2((maxNetProfit / optimalCapitalUsd) * 100) : 0;
+
   return {
     depth_level: depthLevel,
     buy_liquidity_usd: round2(buyLiqUsd),
     sell_liquidity_usd: round2(sellLiqUsd),
     executable_qty_usdt: round2(totalCostUsd),
     max_executable_profit_usd: round2(maxNetProfit),
+    optimal_capital_usd: optimalCapitalUsd,
+    optimal_roi_pct: optimalRoiPct,
+    buy_slippage_pct: round3(buySlippagePct),
+    sell_slippage_pct: round3(sellSlippagePct),
+    total_slippage_pct: round3(buySlippagePct + sellSlippagePct),
     target_20_capital_usd: finalTarget20,
     target_20_feasible: target20Feasible,
     target_50_capital_usd: finalTarget50,
     target_50_feasible: target50Feasible,
     target_100_capital_usd: finalTarget100,
     target_100_feasible: target100Feasible,
-    vwap_buy_price: totalBaseQty > 0 ? totalCostUsd / totalBaseQty : bestAsk,
-    vwap_sell_price: totalBaseQty > 0 ? totalRevUsd / totalBaseQty : bestBid,
+    vwap_buy_price: vwapBuyRaw,
+    vwap_sell_price: vwapSellRaw,
   };
 }
 

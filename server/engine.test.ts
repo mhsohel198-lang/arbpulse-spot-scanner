@@ -434,3 +434,35 @@ test('sanitizeConfig filters unknown exchanges and preserves valid settings incl
   assert.equal(sanitized.trade_size_usd, 2500);
   assert.deepEqual(sanitized.watchlist_pairs, ['SOL/USDT', 'ETH/USDT']);
 });
+
+test('ArbitrageEngine detects Cross-Quote (USDT <-> USDC) Bridge opportunities with live FX and optimal capital/slippage', () => {
+  const nowSec = 1_750_000_000;
+  const nowMs = nowSec * 1000;
+
+  const tickerSource: TickerSource = {
+    tickers: {
+      kucoin: {
+        'USDC/USDT': makeTicker('kucoin', 'USDC/USDT', 0.9998, 1.0002, nowMs, 50_000_000),
+        'SOL/USDC': makeTicker('kucoin', 'SOL/USDC', 99.8, 100.0, nowMs, 2_000_000),
+      },
+      gate: {
+        'SOL/USDT': makeTicker('gate', 'SOL/USDT', 102.5, 102.7, nowMs, 2_000_000),
+      },
+    },
+  };
+
+  const engine = new ArbitrageEngine(tickerSource, makeWalletLookup({}));
+  const cfg = createDefaultConfig(['kucoin', 'gate']);
+  const { opportunities } = engine.scan(cfg, nowSec);
+
+  const cross = opportunities.find((o) => o.is_cross_quote);
+  assert.ok(cross, 'Expected a Cross-Quote (USDC->USDT) opportunity');
+  assert.equal(cross.pair, 'SOL/USDC→USDT');
+  assert.equal(cross.buy_quote, 'USDC');
+  assert.equal(cross.sell_quote, 'USDT');
+  assert.equal(cross.buy_exchange, 'kucoin');
+  assert.equal(cross.sell_exchange, 'gate');
+  assert.ok((cross.optimal_capital_usd ?? 0) > 0);
+  assert.ok((cross.optimal_roi_pct ?? 0) > 0);
+  assert.equal(cross.total_slippage_pct, 0);
+});

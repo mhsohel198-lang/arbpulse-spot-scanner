@@ -1,5 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Activity, ArrowLeft, BarChart3, Lock, Radar, Wifi, WifiOff } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowLeftRight,
+  BarChart3,
+  Lock,
+  Radar,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import {
   ArbitrageOpportunity,
   ExchangeMetaInfo,
@@ -10,11 +19,18 @@ import { SpotScannerView } from './components/SpotScannerView';
 import { ScanAnalyticsDrawer } from './components/ScanAnalyticsDrawer';
 import { ScannerHealthDrawer } from './components/ScannerHealthDrawer';
 import { L2OrderBookModal } from './components/L2OrderBookModal';
+import {
+  loadPaperTrades,
+  PaperTrade,
+  PaperTradePanel,
+  savePaperTrades,
+} from './components/PaperTradePanel';
 
-type DrawerTab = 'scanner' | 'analytics' | 'health';
+type DrawerTab = 'scanner' | 'cross_quote' | 'analytics' | 'health';
 
 const TAB_LABELS: Record<DrawerTab, string> = {
   scanner: 'Spot Scanner',
+  cross_quote: 'Cross-Quote Bridge',
   analytics: 'Scan Analytics',
   health: 'Scanner Health',
 };
@@ -36,8 +52,67 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [l2Opp, setL2Opp] = useState<ArbitrageOpportunity | null>(null);
+  const [paperTrades, setPaperTrades] = useState<PaperTrade[]>(() => loadPaperTrades());
 
   const wsRef = useRef<WebSocket | null>(null);
+
+  const sameQuoteOpps = useMemo(
+    () => opportunities.filter((o) => !o.is_cross_quote),
+    [opportunities],
+  );
+  const crossQuoteOpps = useMemo(
+    () => opportunities.filter((o) => o.is_cross_quote),
+    [opportunities],
+  );
+
+  const startPaperTrade = (opp: ArbitrageOpportunity) => {
+    const capitalUsd = Math.max(
+      50,
+      Math.round(
+        opp.optimal_capital_usd && opp.optimal_capital_usd > 0
+          ? Math.min(config?.trade_size_usd ?? 1000, opp.optimal_capital_usd)
+          : config?.trade_size_usd ?? 1000,
+      ),
+    );
+    const transitSec = Math.max(30, Math.round((opp.transfer_eta_min ?? 2) * 60));
+    const expectedNetProfitUsd =
+      Math.round(
+        (capitalUsd * (opp.sell_price / Math.max(opp.buy_price, 1e-12) - 1) -
+          capitalUsd * (opp.taker_fee_pct / 100) -
+          opp.transfer_fee_usd) *
+          100,
+      ) / 100;
+
+    const trade: PaperTrade = {
+      uid: `pt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      oppId: opp.id,
+      pair: opp.pair,
+      base: opp.base,
+      buyQuote: opp.buy_quote || opp.quote,
+      sellQuote: opp.sell_quote || opp.quote,
+      buyExchange: opp.buy_exchange,
+      buyExchangeName: opp.buy_exchange_name || opp.buy_exchange,
+      sellExchange: opp.sell_exchange,
+      sellExchangeName: opp.sell_exchange_name || opp.sell_exchange,
+      chain: opp.best_chain,
+      capitalUsd,
+      entryBuyPrice: opp.buy_price,
+      expectedSellPrice: opp.sell_price,
+      expectedNetProfitUsd,
+      takerFeePct: opp.taker_fee_pct,
+      transferFeeUsd: opp.transfer_fee_usd,
+      startedAtMs: Date.now(),
+      transitSec,
+      status: 'in_transit',
+      currentSellPrice: opp.sell_price,
+    };
+
+    setPaperTrades((prev) => {
+      const next = [trade, ...prev].slice(0, 100);
+      savePaperTrades(next);
+      return next;
+    });
+  };
 
   const navigateTab = (next: DrawerTab) => {
     if (next === activeDrawer) return;
@@ -210,11 +285,11 @@ export default function App() {
             </div>
           </div>
 
-          {/* Three Main Drawers */}
-          <nav className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-1">
+          {/* Main Drawers + Dedicated Cross-Quote Bridge Tab */}
+          <nav className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] p-1">
             <button
               onClick={() => navigateTab('scanner')}
-              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'scanner'
                   ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
                   : 'text-slate-400 hover:text-white'
@@ -224,8 +299,22 @@ export default function App() {
               Spot Scanner
             </button>
             <button
+              onClick={() => navigateTab('cross_quote')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                activeDrawer === 'cross_quote'
+                  ? 'bg-purple-500/20 text-purple-300 ring-1 ring-purple-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              USDT↔USDC
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-purple-300">
+                {crossQuoteOpps.length}
+              </span>
+            </button>
+            <button
               onClick={() => navigateTab('analytics')}
-              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'analytics'
                   ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
                   : 'text-slate-400 hover:text-white'
@@ -236,7 +325,7 @@ export default function App() {
             </button>
             <button
               onClick={() => navigateTab('health')}
-              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'health'
                   ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
                   : 'text-slate-400 hover:text-white'
@@ -263,9 +352,9 @@ export default function App() {
       </header>
 
       {/* Active Drawer Content */}
-      <main className="mx-auto max-w-[1600px] px-4 py-5">
+      <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-5">
         {canGoBack && previousTab && activeDrawer !== 'scanner' && (
-          <div className="mb-3">
+          <div>
             <button
               onClick={goBackTab}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0f1623] px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 transition"
@@ -275,16 +364,41 @@ export default function App() {
             </button>
           </div>
         )}
+
+        {/* Live Paper-Trade Transit Reality Simulator (persists across tabs) */}
+        <PaperTradePanel
+          trades={paperTrades}
+          opportunities={opportunities}
+          onUpdateTrades={setPaperTrades}
+        />
+
         {activeDrawer === 'scanner' && config && (
           <SpotScannerView
+            mode="spot"
             config={config}
             exchanges={exchanges}
-            opportunities={opportunities}
+            opportunities={sameQuoteOpps}
             stats={stats}
             lastScanAge={lastScanAge}
             onUpdateConfig={handleUpdateConfig}
             onManualRefresh={handleManualRefresh}
             onOpenL2={setL2Opp}
+            onPaperTrade={startPaperTrade}
+            refreshing={refreshing}
+          />
+        )}
+        {activeDrawer === 'cross_quote' && config && (
+          <SpotScannerView
+            mode="cross_quote"
+            config={config}
+            exchanges={exchanges}
+            opportunities={crossQuoteOpps}
+            stats={stats}
+            lastScanAge={lastScanAge}
+            onUpdateConfig={handleUpdateConfig}
+            onManualRefresh={handleManualRefresh}
+            onOpenL2={setL2Opp}
+            onPaperTrade={startPaperTrade}
             refreshing={refreshing}
           />
         )}

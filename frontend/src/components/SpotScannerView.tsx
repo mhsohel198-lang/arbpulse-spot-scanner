@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   ArrowUpDown,
   Ban,
@@ -12,6 +13,7 @@ import {
   ChevronUp,
   Clock,
   ExternalLink,
+  FlaskConical,
   Layers,
   Pause,
   Pin,
@@ -35,6 +37,7 @@ import {
 } from '../types';
 
 interface Props {
+  mode?: 'spot' | 'cross_quote';
   config: ScannerConfig;
   exchanges: ExchangeMetaInfo[];
   opportunities: ArbitrageOpportunity[];
@@ -43,6 +46,7 @@ interface Props {
   onUpdateConfig: (next: ScannerConfig) => void;
   onManualRefresh: () => void;
   onOpenL2: (opp: ArbitrageOpportunity) => void;
+  onPaperTrade?: (opp: ArbitrageOpportunity) => void;
   refreshing: boolean;
 }
 
@@ -203,6 +207,7 @@ function gradeBadgeClass(grade?: string): string {
 }
 
 export const SpotScannerView: React.FC<Props> = ({
+  mode = 'spot',
   config,
   exchanges,
   opportunities,
@@ -211,6 +216,7 @@ export const SpotScannerView: React.FC<Props> = ({
   onUpdateConfig,
   onManualRefresh,
   onOpenL2,
+  onPaperTrade,
   refreshing,
 }) => {
   const [setupExpanded, setSetupExpanded] = useState(true);
@@ -925,7 +931,19 @@ export const SpotScannerView: React.FC<Props> = ({
       <section className="rounded-xl border border-slate-800 bg-[#0f1623] shadow-lg overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold text-white">Live Spot Arbitrage Opportunities</h2>
+            {mode === 'cross_quote' ? (
+              <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold text-purple-200">
+                <ArrowLeftRight className="h-4 w-4 text-purple-400" />
+                Cross-Quote Bridge Arbitrage (USDT ↔ USDC)
+              </h2>
+            ) : (
+              <h2 className="text-sm font-semibold text-white">Live Spot Arbitrage Opportunities</h2>
+            )}
+            {mode === 'cross_quote' && opportunities[0]?.quote_fx_rate && (
+              <span className="rounded-full border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 font-mono text-[11px] text-purple-300">
+                1 USDC = {opportunities[0].quote_fx_rate.toFixed(4)} USDT
+              </span>
+            )}
             <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-400">
               {filteredOpps.length} found
             </span>
@@ -1350,10 +1368,10 @@ export const SpotScannerView: React.FC<Props> = ({
                         </div>
                       </td>
 
-                      {/* Dedicated Executable Profit Column */}
+                      {/* Dedicated Executable Profit + Optimal Capital & Slippage Column */}
                       <td className="px-3 py-3 text-right font-mono whitespace-nowrap">
                         <div
-                          title={`Real executable profit walking ${opp.depth_level || 'L1'} Buy & Sell order books after fees`}
+                          title={`Real executable profit walking ${opp.depth_level || 'L1'} Buy & Sell order books after fees (Optimal ROI ${(opp.optimal_roi_pct ?? 0).toFixed(2)}%)`}
                           className={`text-sm font-bold ${
                             (opp.max_executable_profit_usd ?? 0) >= 100
                               ? 'text-emerald-400'
@@ -1367,7 +1385,12 @@ export const SpotScannerView: React.FC<Props> = ({
                           +${(opp.max_executable_profit_usd ?? 0).toFixed(2)}
                         </div>
                         <div className="mt-0.5 text-[11px] text-sky-300">
-                          Exec ${(opp.executable_qty_usdt ?? opp.est_liquidity_usd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                          Opt ${(opp.optimal_capital_usd ?? opp.executable_qty_usdt ?? opp.est_liquidity_usd).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                          {(opp.total_slippage_pct ?? 0) > 0 && (
+                            <span className="ml-1 text-[10px] text-amber-300">
+                              · Slip {(opp.total_slippage_pct ?? 0).toFixed(2)}%
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
                           B:${(opp.buy_liquidity_usd ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}
@@ -1455,6 +1478,16 @@ export const SpotScannerView: React.FC<Props> = ({
                       {/* ACTIONS */}
                       <td className="px-3 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
+                          {onPaperTrade && (
+                            <button
+                              onClick={() => onPaperTrade(opp)}
+                              title={`Simulate live transit-time paper trade (~${opp.transfer_eta_min ?? 2}m)`}
+                              className="inline-flex items-center gap-1 rounded-md border border-purple-500/40 bg-purple-500/15 px-2 py-1 font-mono text-[11px] font-semibold text-purple-200 hover:bg-purple-500/30"
+                            >
+                              <FlaskConical className="h-3 w-3 text-purple-300" />
+                              Test
+                            </button>
+                          )}
                           <button
                             onClick={() => toggleWatchlist(opp.pair)}
                             title={watchlistSet.has(opp.pair) ? 'Remove from Watchlist' : 'Add pair to Watchlist'}
@@ -1477,7 +1510,7 @@ export const SpotScannerView: React.FC<Props> = ({
                           </button>
                           <button
                             onClick={() => onOpenL2(opp)}
-                            title="Inspect Live L2 Order Books"
+                            title="Inspect Live L2 Order Books & Slippage Calculator"
                             className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-2 py-1 font-mono text-xs text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300"
                           >
                             <BookOpen className="h-3.5 w-3.5 text-emerald-400" />

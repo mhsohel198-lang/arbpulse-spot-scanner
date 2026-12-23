@@ -185,6 +185,9 @@ export class ArbitrageEngine {
 
     const activeUnion = new Set<string>([...buySet, ...sellSet]);
     const bySymbol = new Map<string, TickerData[]>();
+    const byBaseQuote = new Map<string, { USDT: TickerData[]; USDC: TickerData[] }>();
+    const usdcUsdtMids: number[] = [];
+    const STABLE_BASES = new Set(['USDT', 'USDC', 'DAI', 'FDUSD', 'TUSD', 'USDD', 'PYUSD', 'BUSD', 'USD1']);
 
     for (const exId of activeUnion) {
       const exTickers = this.connectors.tickers[exId];
@@ -195,12 +198,97 @@ export class ArbitrageEngine {
         if (t.base.length > 3 && LEVERAGED_TOKEN_RE.test(t.base)) continue;
         const ageSec = Math.max(0, Math.floor((nowMs - t.timestamp_ms) / 1000));
         if (ageSec > 120) continue; // Ignore stale >2m tickers
+
+        if (t.base === 'USDC' && t.quote === 'USDT' && t.bid > 0 && t.ask > 0) {
+          usdcUsdtMids.push((t.bid + t.ask) / 2);
+        }
+
         let arr = bySymbol.get(sym);
         if (!arr) {
           arr = [];
           bySymbol.set(sym, arr);
         }
         arr.push(t);
+
+        if ((t.quote === 'USDT' || t.quote === 'USDC') && !STABLE_BASES.has(t.base)) {
+          let bq = byBaseQuote.get(t.base);
+          if (!bq) {
+            bq = { USDT: [], USDC: [] };
+            byBaseQuote.set(t.base, bq);
+          }
+          bq[t.quote].push(t);
+        }
+      }
+    }
+
+    const rawUsdcRate = median(usdcUsdtMids);
+    const usdcToUsdtRate =
+      rawUsdcRate !== null && rawUsdcRate >= 0.95 && rawUsdcRate <= 1.05 ? rawUsdcRate : 1.0;
+
+    interface CandidateGroup {
+      sym: string;
+      isCrossQuote: boolean;
+      fxBuyToUsd: number;
+      fxSellToUsd: number;
+      medianPx: number | null;
+      buyCandidates: TickerData[];
+      sellCandidates: TickerData[];
+    }
+
+    const groups: CandidateGroup[] = [];
+
+    // 1. Standard same-quote groups (USDT->USDT, USDC->USDC, etc.)
+    for (const [sym, tickerList] of bySymbol.entries()) {
+      if (tickerList.length < 2) continue;
+      const mids = tickerList
+        .filter((t) => t.bid > 0 && t.ask > 0)
+        .map((t) => (t.bid + t.ask) / 2);
+      groups.push({
+        sym,
+        isCrossQuote: false,
+        fxBuyToUsd: 1,
+        fxSellToUsd: 1,
+        medianPx: mids.length >= 3 ? median(mids) : null,
+        buyCandidates: tickerList.filter((t) => buySet.has(t.exchange)),
+        sellCandidates: tickerList.filter((t) => sellSet.has(t.exchange)),
+      });
+    }
+
+    // 2. Cross-quote bridge groups (USDT <-> USDC)
+    for (const [base, bq] of byBaseQuote.entries()) {
+      if (bq.USDT.length === 0 || bq.USDC.length === 0) continue;
+      const allUsdMids = [
+        ...bq.USDT.filter((t) => t.bid > 0 && t.ask > 0).map((t) => (t.bid + t.ask) / 2),
+        ...bq.USDC.filter((t) => t.bid > 0 && t.ask > 0).map(
+          (t) => ((t.bid + t.ask) / 2) * usdcToUsdtRate,
+        ),
+      ];
+      const medUsd = allUsdMids.length >= 3 ? median(allUsdMids) : null;
+
+      const symUsdtToUsdc = `${base}/USDT→USDC`;
+      if (!blacklist.has(symUsdtToUsdc)) {
+        groups.push({
+          sym: symUsdtToUsdc,
+          isCrossQuote: true,
+          fxBuyToUsd: 1,
+          fxSellToUsd: usdcToUsdtRate,
+          medianPx: medUsd,
+          buyCandidates: bq.USDT.filter((t) => buySet.has(t.exchange)),
+          sellCandidates: bq.USDC.filter((t) => sellSet.has(t.exchange)),
+        });
+      }
+
+      const symUsdcToUsdt = `${base}/USDC→USDT`;
+      if (!blacklist.has(symUsdcToUsdt)) {
+        groups.push({
+          sym: symUsdcToUsdt,
+          isCrossQuote: true,
+          fxBuyToUsd: usdcToUsdtRate,
+          fxSellToUsd: 1,
+          medianPx: medUsd,
+          buyCandidates: bq.USDC.filter((t) => buySet.has(t.exchange)),
+          sellCandidates: bq.USDT.filter((t) => sellSet.has(t.exchange)),
+        });
       }
     }
 
@@ -209,23 +297,18 @@ export class ArbitrageEngine {
     const seenIds = new Set<string>();
     const activeIds = new Set<string>();
 
-    for (const [sym, tickerList] of bySymbol.entries()) {
-      if (tickerList.length < 2) continue;
-
-      const mids = tickerList
-        .filter((t) => t.bid > 0 && t.ask > 0)
-        .map((t) => (t.bid + t.ask) / 2);
-      const medianPx = mids.length >= 3 ? median(mids) : null;
-
-      const buyCandidates = tickerList.filter((t) => buySet.has(t.exchange));
-      const sellCandidates = tickerList.filter((t) => sellSet.has(t.exchange));
+    for (const group of groups) {
+      const { sym, isCrossQuote, fxBuyToUsd, fxSellToUsd, medianPx, buyCandidates, sellCandidates } = group;
+      if (buyCandidates.length === 0 || sellCandidates.length === 0) continue;
 
       for (const b of buyCandidates) {
         for (const s of sellCandidates) {
           if (b.exchange === s.exchange) continue;
-          if (b.ask <= 0 || s.bid <= b.ask) continue;
+          const buyAskUsd = b.ask * fxBuyToUsd;
+          const sellBidUsd = s.bid * fxSellToUsd;
+          if (buyAskUsd <= 0 || sellBidUsd <= buyAskUsd) continue;
 
-          const grossPct = ((s.bid - b.ask) / b.ask) * 100;
+          const grossPct = ((sellBidUsd - buyAskUsd) / buyAskUsd) * 100;
           if (grossPct < 0.05 || grossPct > config.max_spread_pct) continue;
 
           const bMeta = PUBLIC_EXCHANGES[b.exchange];
@@ -237,8 +320,8 @@ export class ArbitrageEngine {
           let isOutlier = false;
           let outlierLabel: string | null = null;
           if (medianPx && medianPx > 0) {
-            const bDev = Math.abs(b.ask - medianPx) / medianPx;
-            const sDev = Math.abs(s.bid - medianPx) / medianPx;
+            const bDev = Math.abs(buyAskUsd - medianPx) / medianPx;
+            const sDev = Math.abs(sellBidUsd - medianPx) / medianPx;
             if (bDev > 0.35) {
               isOutlier = true;
               outlierLabel = `${bMeta.code} Outlier`;
@@ -390,19 +473,27 @@ export class ArbitrageEngine {
 
           const transferEtaMin = bestChain ? estimateChainEtaMin(bestChain) : null;
 
-          // Real L1 / L2 / L3 Order Book Liquidity & $50 / $100 Profit Target Simulation
-          const buyBook = this.depthCache?.getFresh(b.exchange, sym) ?? null;
-          const sellBook = this.depthCache?.getFresh(s.exchange, sym) ?? null;
+          // Real L1 / L2 / L3 Order Book Liquidity & $20 / $50 / $100 Profit Target Simulation
+          const buyBook = this.depthCache?.getFresh(b.exchange, b.symbol) ?? null;
+          const sellBook = this.depthCache?.getFresh(s.exchange, s.symbol) ?? null;
 
           const l1BuyQty =
-            b.ask_volume > 0 ? b.ask_volume : (b.quote_volume_24h * 0.004) / Math.max(b.ask, 1e-12);
+            b.ask_volume > 0 ? b.ask_volume : (b.quote_volume_24h * 0.004) / Math.max(buyAskUsd, 1e-12);
           const l1SellQty =
-            s.bid_volume > 0 ? s.bid_volume : (s.quote_volume_24h * 0.004) / Math.max(s.bid, 1e-12);
+            s.bid_volume > 0 ? s.bid_volume : (s.quote_volume_24h * 0.004) / Math.max(sellBidUsd, 1e-12);
 
           const asks: [number, number][] =
-            buyBook && buyBook.asks.length > 0 ? buyBook.asks : [[b.ask, Math.max(l1BuyQty, 0)]];
+            buyBook && buyBook.asks.length > 0
+              ? fxBuyToUsd === 1
+                ? buyBook.asks
+                : buyBook.asks.map(([px, qty]) => [px * fxBuyToUsd, qty])
+              : [[buyAskUsd, Math.max(l1BuyQty, 0)]];
           const bids: [number, number][] =
-            sellBook && sellBook.bids.length > 0 ? sellBook.bids : [[s.bid, Math.max(l1SellQty, 0)]];
+            sellBook && sellBook.bids.length > 0
+              ? fxSellToUsd === 1
+                ? sellBook.bids
+                : sellBook.bids.map(([px, qty]) => [px * fxSellToUsd, qty])
+              : [[sellBidUsd, Math.max(l1SellQty, 0)]];
 
           let depthLevel: OrderBookLevel = 'L1';
           if (buyBook && sellBook) {
@@ -466,7 +557,11 @@ export class ArbitrageEngine {
             id: oppId,
             pair: sym,
             base: b.base,
-            quote: b.quote,
+            quote: isCrossQuote ? `${b.quote}→${s.quote}` : b.quote,
+            buy_quote: b.quote,
+            sell_quote: s.quote,
+            is_cross_quote: isCrossQuote,
+            quote_fx_rate: isCrossQuote ? roundTo(usdcToUsdtRate, 5) : 1,
             buy_exchange: b.exchange,
             buy_exchange_name: bMeta.name,
             buy_code: bMeta.code,
@@ -505,6 +600,11 @@ export class ArbitrageEngine {
             sell_liquidity_usd: sim.sell_liquidity_usd,
             executable_qty_usdt: sim.executable_qty_usdt,
             max_executable_profit_usd: sim.max_executable_profit_usd,
+            optimal_capital_usd: sim.optimal_capital_usd,
+            optimal_roi_pct: sim.optimal_roi_pct,
+            buy_slippage_pct: sim.buy_slippage_pct,
+            sell_slippage_pct: sim.sell_slippage_pct,
+            total_slippage_pct: sim.total_slippage_pct,
             target_20_capital_usd: sim.target_20_capital_usd,
             target_20_feasible: sim.target_20_feasible,
             target_50_capital_usd: sim.target_50_capital_usd,
@@ -539,7 +639,7 @@ export class ArbitrageEngine {
                 id: oppId,
                 pair: sym,
                 base: b.base,
-                quote: b.quote,
+                quote: oppObj.quote,
                 buy_exchange: b.exchange,
                 buy_exchange_name: bMeta.name,
                 sell_exchange: s.exchange,
@@ -630,9 +730,11 @@ export class ArbitrageEngine {
 
     // Background L2/L3 depth hydration for top live opportunities (non-blocking)
     if (this.depthCache) {
-      for (const opp of opportunities.slice(0, 30)) {
-        this.depthCache.enqueue(opp.buy_exchange, opp.pair);
-        this.depthCache.enqueue(opp.sell_exchange, opp.pair);
+      for (const opp of opportunities.slice(0, 35)) {
+        const buySym = `${opp.base}/${opp.buy_quote || opp.quote}`;
+        const sellSym = `${opp.base}/${opp.sell_quote || opp.quote}`;
+        this.depthCache.enqueue(opp.buy_exchange, buySym);
+        this.depthCache.enqueue(opp.sell_exchange, sellSym);
       }
     }
 
