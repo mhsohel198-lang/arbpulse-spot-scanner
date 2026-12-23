@@ -33,6 +33,8 @@ export interface LiquiditySimulation {
   sell_liquidity_usd: number;
   executable_qty_usdt: number;
   max_executable_profit_usd: number;
+  target_20_capital_usd: number | null;
+  target_20_feasible: boolean;
   target_50_capital_usd: number | null;
   target_50_feasible: boolean;
   target_100_capital_usd: number | null;
@@ -48,7 +50,7 @@ function round2(v: number): number {
 /**
  * Walks Buy exchange asks & Sell exchange bids level-by-level until the
  * marginal spread no longer covers taker fees, computing real executable
- * liquidity in USDT and exact capital needed for $50 & $100 net profit targets.
+ * liquidity in USDT and exact capital needed for $20, $50 & $100 net profit targets.
  */
 export function simulateOrderBookArbitrage(params: {
   asks: [number, number][];
@@ -67,6 +69,8 @@ export function simulateOrderBookArbitrage(params: {
       sell_liquidity_usd: 0,
       executable_qty_usdt: 0,
       max_executable_profit_usd: 0,
+      target_20_capital_usd: null,
+      target_20_feasible: false,
       target_50_capital_usd: null,
       target_50_feasible: false,
       target_100_capital_usd: null,
@@ -105,9 +109,11 @@ export function simulateOrderBookArbitrage(params: {
   let totalBaseQty = 0;
   let grossProfitBeforeTransfer = 0;
 
+  let target20Cap: number | null = null;
   let target50Cap: number | null = null;
   let target100Cap: number | null = null;
 
+  const need20Gross = 20 + transferFeeUsd;
   const need50Gross = 50 + transferFeeUsd;
   const need100Gross = 100 + transferFeeUsd;
 
@@ -128,6 +134,13 @@ export function simulateOrderBookArbitrage(params: {
       const sliceCost = qty * unitCost;
       const sliceRev = qty * unitRev;
       const sliceNet = qty * unitNet;
+
+      // Interpolate exact capital required to hit $20 target
+      if (target20Cap === null && grossProfitBeforeTransfer + sliceNet >= need20Gross) {
+        const remProfitNeeded = Math.max(0, need20Gross - grossProfitBeforeTransfer);
+        const partialQty = remProfitNeeded / unitNet;
+        target20Cap = round2(totalCostUsd + partialQty * unitCost);
+      }
 
       // Interpolate exact capital required to hit $50 target
       if (target50Cap === null && grossProfitBeforeTransfer + sliceNet >= need50Gross) {
@@ -164,13 +177,16 @@ export function simulateOrderBookArbitrage(params: {
 
   const maxNetProfit = Math.max(0, grossProfitBeforeTransfer - transferFeeUsd);
 
-  // If book depth wasn't enough to hit $50 or $100, still estimate theoretical capital needed at top-of-book spread
+  // If book depth wasn't enough to hit $20, $50, or $100, still estimate theoretical capital needed at top-of-book spread
   const topUnitNet = bestBid * (1 - sellFeeRate) - bestAsk * (1 + buyFeeRate);
   const topNetPct = topUnitNet > 0 ? topUnitNet / (bestAsk * (1 + buyFeeRate)) : 0;
 
+  const target20Feasible = target20Cap !== null;
   const target50Feasible = target50Cap !== null;
   const target100Feasible = target100Cap !== null;
 
+  const finalTarget20 =
+    target20Cap ?? (topNetPct > 0 ? round2(need20Gross / topNetPct) : null);
   const finalTarget50 =
     target50Cap ?? (topNetPct > 0 ? round2(need50Gross / topNetPct) : null);
   const finalTarget100 =
@@ -182,6 +198,8 @@ export function simulateOrderBookArbitrage(params: {
     sell_liquidity_usd: round2(sellLiqUsd),
     executable_qty_usdt: round2(totalCostUsd),
     max_executable_profit_usd: round2(maxNetProfit),
+    target_20_capital_usd: finalTarget20,
+    target_20_feasible: target20Feasible,
     target_50_capital_usd: finalTarget50,
     target_50_feasible: target50Feasible,
     target_100_capital_usd: finalTarget100,

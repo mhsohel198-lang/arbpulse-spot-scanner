@@ -78,7 +78,7 @@ type SortKey =
   | 'lifetime_sec'
   | 'spread_stability_score';
 
-type QuickMode = 'all' | 'best' | 'target50' | 'target100' | 'watchlist';
+type QuickMode = 'all' | 'best' | 'target20' | 'target50' | 'target100' | 'watchlist';
 
 interface SavedPreset {
   id: string;
@@ -372,6 +372,13 @@ export const SpotScannerView: React.FC<Props> = ({
     () => opportunities.filter((o) => o.best_grade === 'S' || o.best_grade === 'A').length,
     [opportunities],
   );
+  const t20Count = useMemo(
+    () =>
+      opportunities.filter(
+        (o) => o.target_20_feasible || (o.max_executable_profit_usd ?? 0) >= 20,
+      ).length,
+    [opportunities],
+  );
   const t50Count = useMemo(
     () => opportunities.filter((o) => o.target_50_feasible).length,
     [opportunities],
@@ -402,6 +409,10 @@ export const SpotScannerView: React.FC<Props> = ({
     let list = opportunities;
     if (quickMode === 'best') {
       list = list.filter((o) => o.best_grade === 'S' || o.best_grade === 'A');
+    } else if (quickMode === 'target20') {
+      list = list.filter(
+        (o) => o.target_20_feasible || (o.max_executable_profit_usd ?? 0) >= 20,
+      );
     } else if (quickMode === 'target50') {
       list = list.filter((o) => o.target_50_feasible);
     } else if (quickMode === 'target100') {
@@ -920,7 +931,7 @@ export const SpotScannerView: React.FC<Props> = ({
             </span>
 
             {/* Quick Mode Pills */}
-            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b101b] p-0.5 text-[11px]">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-[#0b101b] p-0.5 text-[11px]">
               <button
                 onClick={() => setQuickMode('all')}
                 className={`rounded-md px-2 py-1 font-medium transition ${
@@ -942,6 +953,16 @@ export const SpotScannerView: React.FC<Props> = ({
                 }`}
               >
                 <Trophy className="h-3 w-3" /> Best S/A ({bestCount})
+              </button>
+              <button
+                onClick={() => setQuickMode('target20')}
+                className={`rounded-md px-2 py-1 font-mono font-medium transition ${
+                  quickMode === 'target20'
+                    ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40'
+                    : 'text-slate-400 hover:text-sky-300'
+                }`}
+              >
+                $20+ ✓ ({t20Count})
               </button>
               <button
                 onClick={() => setQuickMode('target50')}

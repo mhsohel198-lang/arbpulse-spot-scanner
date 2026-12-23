@@ -87,6 +87,8 @@ export interface ArbitrageOpportunity {
   sell_liquidity_usd?: number;
   executable_qty_usdt?: number;
   max_executable_profit_usd?: number;
+  target_20_capital_usd?: number | null;
+  target_20_feasible?: boolean;
   target_50_capital_usd?: number | null;
   target_50_feasible?: boolean;
   target_100_capital_usd?: number | null;

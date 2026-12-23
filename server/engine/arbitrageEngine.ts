@@ -505,6 +505,8 @@ export class ArbitrageEngine {
             sell_liquidity_usd: sim.sell_liquidity_usd,
             executable_qty_usdt: sim.executable_qty_usdt,
             max_executable_profit_usd: sim.max_executable_profit_usd,
+            target_20_capital_usd: sim.target_20_capital_usd,
+            target_20_feasible: sim.target_20_feasible,
             target_50_capital_usd: sim.target_50_capital_usd,
             target_50_feasible: sim.target_50_feasible,
             target_100_capital_usd: sim.target_100_capital_usd,
