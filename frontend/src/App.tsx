@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   BarChart3,
+  Layers,
   Lock,
   Radar,
   Wifi,
@@ -18,6 +19,7 @@ import {
 import { SpotScannerView } from './components/SpotScannerView';
 import { ScanAnalyticsDrawer } from './components/ScanAnalyticsDrawer';
 import { ScannerHealthDrawer } from './components/ScannerHealthDrawer';
+import { MultiArbDrawer } from './components/MultiArbDrawer';
 import { L2OrderBookModal } from './components/L2OrderBookModal';
 import {
   loadPaperTrades,
@@ -26,11 +28,12 @@ import {
   savePaperTrades,
 } from './components/PaperTradePanel';
 
-type DrawerTab = 'scanner' | 'cross_quote' | 'analytics' | 'health';
+type DrawerTab = 'scanner' | 'cross_quote' | 'multi_arb' | 'analytics' | 'health';
 
 const TAB_LABELS: Record<DrawerTab, string> = {
   scanner: 'Spot Scanner',
   cross_quote: 'Cross-Quote Bridge',
+  multi_arb: 'Multi-Arb Hub',
   analytics: 'Scan Analytics',
   health: 'Scanner Health',
 };
@@ -313,6 +316,17 @@ export default function App() {
               </span>
             </button>
             <button
+              onClick={() => navigateTab('multi_arb')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                activeDrawer === 'multi_arb'
+                  ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Multi-Arb
+            </button>
+            <button
               onClick={() => navigateTab('analytics')}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                 activeDrawer === 'analytics'
@@ -402,6 +416,7 @@ export default function App() {
             refreshing={refreshing}
           />
         )}
+        {activeDrawer === 'multi_arb' && <MultiArbDrawer />}
         {activeDrawer === 'analytics' && <ScanAnalyticsDrawer />}
         {activeDrawer === 'health' && <ScannerHealthDrawer />}
       </main>

@@ -12,6 +12,12 @@ import {
 } from './core/models';
 import { getAllPublicExchangeIds } from './exchanges/registry';
 import { normalizeChain } from './exchanges/walletPoller';
+import {
+  scanBtcEthCrossArbitrage,
+  scanReverseLoops,
+  scanTriangularArbitrage,
+} from './engine/multiArbEngine';
+import { scanSpotFuturesArbitrage } from './exchanges/futuresPoller';
 
 function makeTicker(
   exchange: string,
@@ -465,4 +471,68 @@ test('ArbitrageEngine detects Cross-Quote (USDT <-> USDC) Bridge opportunities w
   assert.ok((cross.optimal_capital_usd ?? 0) > 0);
   assert.ok((cross.optimal_roi_pct ?? 0) > 0);
   assert.equal(cross.total_slippage_pct, 0);
+});
+
+test('Multi-Arb Engine detects Triangular, Spot-Futures Basis, Reverse Loops, and BTC/ETH Cross-Quote', () => {
+  const nowSec = 1_750_000_000;
+  const nowMs = nowSec * 1000;
+  const cfg = createDefaultConfig(['kucoin', 'gate']);
+  cfg.min_net_pct = 0.1;
+
+  // 1. Triangular: USDT -> BTC (100,000) -> SOL (0.001 BTC = $100) -> USDT ($103) => ~3% gross, ~2.7% net
+  const tickers: Record<string, Record<string, TickerData>> = {
+    kucoin: {
+      'BTC/USDT': makeTicker('kucoin', 'BTC/USDT', 99990, 100000, nowMs, 50_000_000),
+      'SOL/BTC': makeTicker('kucoin', 'SOL/BTC', 0.00099, 0.001, nowMs, 500),
+      'SOL/USDT': makeTicker('kucoin', 'SOL/USDT', 103.0, 103.2, nowMs, 5_000_000),
+      'ADA/USDT': makeTicker('kucoin', 'ADA/USDT', 0.49, 0.50, nowMs, 2_000_000),
+    },
+    gate: {
+      'BTC/USDT': makeTicker('gate', 'BTC/USDT', 99990, 100000, nowMs, 50_000_000),
+      'SOL/USDT': makeTicker('gate', 'SOL/USDT', 100.0, 100.2, nowMs, 5_000_000),
+      'ADA/USDT': makeTicker('gate', 'ADA/USDT', 0.53, 0.54, nowMs, 2_000_000),
+    },
+  };
+
+  const tri = scanTriangularArbitrage(tickers, cfg, nowSec);
+  assert.ok(tri.length >= 1, 'Expected at least 1 triangular opportunity');
+  assert.equal(tri[0].exchange, 'kucoin');
+  assert.equal(tri[0].legs.length, 3);
+  assert.ok(tri[0].net_pct > 2.0);
+
+  // 2. Spot <-> Futures Basis & Funding
+  const futTickers = {
+    gate: {
+      SOL: {
+        exchange: 'gate',
+        exchange_name: 'Gate.io',
+        base: 'SOL',
+        symbol: 'SOL_USDT',
+        bid: 101.5,
+        ask: 101.6,
+        last: 101.55,
+        funding_rate_pct: 0.05,
+        volume_24h_usd: 10_000_000,
+        updated_at: nowSec,
+      },
+    },
+  };
+  const sf = scanSpotFuturesArbitrage(tickers, futTickers, cfg, nowSec);
+  assert.ok(sf.length >= 1, 'Expected at least 1 Spot-Futures basis opportunity');
+  assert.equal(sf[0].same_exchange, true);
+  assert.ok(sf[0].est_8h_total_pct > 1.0);
+
+  // 5. Reverse Loops (Gate->KuCoin SOL + KuCoin->Gate ADA)
+  const engine = new ArbitrageEngine({ tickers }, makeWalletLookup({}));
+  const { opportunities } = engine.scan(cfg, nowSec);
+  const loops = scanReverseLoops(opportunities);
+  assert.ok(loops.length >= 1, 'Expected at least 1 bidirectional reverse loop');
+  assert.ok(loops[0].combined_net_pct > 4.0);
+
+  // 6. BTC / ETH Cross-Quote (KuCoin SOL/BTC @ $100 -> Gate SOL/USDT @ $100 or KuCoin SOL/USDT @ $103)
+  tickers.gate['SOL/USDT'] = makeTicker('gate', 'SOL/USDT', 104.0, 104.2, nowMs, 5_000_000);
+  const btcCross = scanBtcEthCrossArbitrage(tickers, makeWalletLookup({}), cfg, nowSec);
+  assert.ok(btcCross.length >= 1, 'Expected at least 1 BTC/ETH cross-quote opportunity');
+  assert.equal(btcCross[0].quote_bridge, 'BTC');
+  assert.equal(btcCross[0].direction, 'BTC→USDT');
 });

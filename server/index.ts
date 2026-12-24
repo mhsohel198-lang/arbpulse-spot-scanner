@@ -28,7 +28,13 @@ import {
   PUBLIC_EXCHANGES,
 } from './exchanges/registry';
 import { PublicWalletPoller } from './exchanges/walletPoller';
+import { PublicFuturesPoller, scanSpotFuturesArbitrage } from './exchanges/futuresPoller';
 import { OrderBookDepthCache } from './engine/orderBookDepth';
+import {
+  scanBtcEthCrossArbitrage,
+  scanReverseLoops,
+  scanTriangularArbitrage,
+} from './engine/multiArbEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,6 +57,7 @@ const FEED_INTERVAL_SEC: Record<FeedMode, number> = {
 class ScannerState {
   public config: ScannerConfig;
   public walletPoller: PublicWalletPoller;
+  public futuresPoller: PublicFuturesPoller;
   public connectors: ExchangeConnectorManager;
   public depthCache: OrderBookDepthCache;
   public engine: ArbitrageEngine;
@@ -71,6 +78,7 @@ class ScannerState {
   constructor() {
     this.config = this.loadConfig();
     this.walletPoller = new PublicWalletPoller(180);
+    this.futuresPoller = new PublicFuturesPoller(25);
     this.connectors = new ExchangeConnectorManager(this.walletPoller);
     this.walletPoller.onError = (exId, layer, msg) =>
       this.connectors.recordError(exId, layer, msg);
@@ -107,6 +115,7 @@ class ScannerState {
 
   public start(): void {
     this.walletPoller.start();
+    this.futuresPoller.start();
     this.connectors.start();
     this.scanTimer = setInterval(() => this.tickScanLoop(), 1000);
   }
@@ -117,6 +126,7 @@ class ScannerState {
       this.scanTimer = null;
     }
     this.connectors.stop();
+    this.futuresPoller.stop();
     this.walletPoller.stop();
   }
 
@@ -243,6 +253,39 @@ app.get('/api/best', (_req, res) => {
     timestamp: state.lastScanTs,
     count: best.length,
     opportunities: best,
+  });
+});
+
+app.get('/api/multi-arb', (_req, res) => {
+  const nowSec = Date.now() / 1000;
+  const triangular = scanTriangularArbitrage(state.connectors.tickers, state.config, nowSec);
+  const spotFutures = scanSpotFuturesArbitrage(
+    state.connectors.tickers,
+    state.futuresPoller.tickers,
+    state.config,
+    nowSec,
+  );
+  const reverseLoops = scanReverseLoops(state.latestOpportunities);
+  const btcEthCross = scanBtcEthCrossArbitrage(
+    state.connectors.tickers,
+    state.walletPoller,
+    state.config,
+    nowSec,
+  );
+
+  res.json({
+    updated_at: nowSec,
+    counts: {
+      triangular: triangular.length,
+      spot_futures: spotFutures.length,
+      reverse_loops: reverseLoops.length,
+      btc_eth_cross: btcEthCross.length,
+      total: triangular.length + spotFutures.length + reverseLoops.length + btcEthCross.length,
+    },
+    triangular,
+    spot_futures: spotFutures,
+    reverse_loops: reverseLoops,
+    btc_eth_cross: btcEthCross,
   });
 });
 
