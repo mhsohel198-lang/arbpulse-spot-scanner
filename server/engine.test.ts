@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { AnalyticsStore } from './analytics/analyticsStore';
 import { ArbitrageEngine, WalletLookup } from './engine/arbitrageEngine';
@@ -11,7 +14,7 @@ import {
   TickerData,
 } from './core/models';
 import { getAllPublicExchangeIds } from './exchanges/registry';
-import { normalizeChain } from './exchanges/walletPoller';
+import { normalizeChain, PublicWalletPoller } from './exchanges/walletPoller';
 import {
   scanBtcEthCrossArbitrage,
   scanReverseLoops,
@@ -535,4 +538,92 @@ test('Multi-Arb Engine detects Triangular, Spot-Futures Basis, Reverse Loops, an
   assert.ok(btcCross.length >= 1, 'Expected at least 1 BTC/ETH cross-quote opportunity');
   assert.equal(btcCross[0].quote_bridge, 'BTC');
   assert.equal(btcCross[0].direction, 'BTC→USDT');
+});
+
+test('AnalyticsStore persists 24h events and completed history across restarts', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arbpulse-test-'));
+  const filePath = path.join(tmpDir, 'analytics.json');
+  const nowSec = Date.now() / 1000;
+
+  try {
+    const store1 = new AnalyticsStore(300, filePath);
+    store1.recordCompleted(
+      [
+        {
+          id: 'SOL/USDT|kucoin|gate',
+          pair: 'SOL/USDT',
+          base: 'SOL',
+          quote: 'USDT',
+          buy_exchange: 'kucoin',
+          buy_exchange_name: 'KuCoin',
+          sell_exchange: 'gate',
+          sell_exchange_name: 'Gate.io',
+          best_chain: 'SOL',
+          transfer_eta_min: 1,
+          first_seen_at: nowSec - 30,
+          vanished_at: nowSec,
+          lifetime_sec: 30,
+          peak_net_pct: 1.5,
+          last_net_pct: 0.4,
+          peak_exec_profit_usd: 55,
+          last_exec_profit_usd: 10,
+          peak_executable_qty_usdt: 4000,
+          peak_score: 86,
+          best_grade: 'S',
+          spread_stability_score: 80,
+          target_50_met: true,
+          target_100_met: false,
+          samples_count: 6,
+        },
+      ],
+      nowSec,
+    );
+    store1.flushToDisk();
+    assert.ok(fs.existsSync(filePath), 'Expected analytics.json to be written');
+
+    const store2 = new AnalyticsStore(300, filePath);
+    const hist = store2.getCompletedHistory();
+    assert.equal(hist.total_completed, 1);
+    assert.equal(hist.records[0].pair, 'SOL/USDT');
+    assert.equal(hist.records[0].peak_exec_profit_usd, 55);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('PublicWalletPoller computes coverage stats and looks up coins with 1000x prefix matching', () => {
+  const poller = new PublicWalletPoller(180);
+  const nowSec = Date.now() / 1000;
+  poller.wallets.kucoin = {
+    '1000PEPE': {
+      exchange: 'kucoin',
+      coin: '1000PEPE',
+      deposit_enabled: true,
+      withdraw_enabled: true,
+      networks: {
+        ERC20: {
+          network: 'ERC20',
+          deposit_enabled: true,
+          withdraw_enabled: true,
+          withdraw_fee: 100,
+          contract_address: '0x6982508145454ce325ddbe47a25d4ec3d2311933',
+          confirmations: 12,
+        },
+      },
+      source: 'public_api',
+      updated_at: nowSec,
+    },
+  };
+
+  const cov = poller.getCoverageStats('kucoin');
+  assert.equal(cov.coins, 1);
+  assert.equal(cov.open_both, 1);
+  assert.equal(cov.networks, 1);
+  assert.equal(cov.contract_addresses, 1);
+
+  const lookup = poller.lookupCoinAcrossExchanges('PEPE');
+  const kRow = lookup.exchanges.find((e) => e.exchange === 'kucoin');
+  assert.ok(kRow?.found);
+  assert.equal(kRow?.matched_symbol, '1000PEPE');
+  assert.equal(kRow?.networks[0].contract_address, '0x6982508145454ce325ddbe47a25d4ec3d2311933');
 });

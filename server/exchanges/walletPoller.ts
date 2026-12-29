@@ -225,6 +225,72 @@ export class PublicWalletPoller {
     return map ? Object.keys(map).length : 0;
   }
 
+  public getCoverageStats(exchangeId: string): {
+    coins: number;
+    open_both: number;
+    closed_any: number;
+    networks: number;
+    contract_addresses: number;
+  } {
+    const map = this.wallets[exchangeId];
+    if (!map) {
+      return { coins: 0, open_both: 0, closed_any: 0, networks: 0, contract_addresses: 0 };
+    }
+    let coins = 0;
+    let openBoth = 0;
+    let closedAny = 0;
+    let networks = 0;
+    let contracts = 0;
+    for (const cw of Object.values(map)) {
+      coins += 1;
+      if (cw.deposit_enabled === true && cw.withdraw_enabled === true) openBoth += 1;
+      if (cw.deposit_enabled === false || cw.withdraw_enabled === false) closedAny += 1;
+      for (const net of Object.values(cw.networks)) {
+        networks += 1;
+        if (net.contract_address) contracts += 1;
+      }
+    }
+    return { coins, open_both: openBoth, closed_any: closedAny, networks, contract_addresses: contracts };
+  }
+
+  public lookupCoinAcrossExchanges(coin: string) {
+    const target = coin.trim().toUpperCase();
+    const results = Object.values(PUBLIC_EXCHANGES).map((meta) => {
+      const cw = this.getWallet(meta.id, target);
+      return {
+        exchange: meta.id,
+        name: meta.name,
+        code: meta.code,
+        found: Boolean(cw),
+        matched_symbol: cw?.coin ?? null,
+        deposit_enabled: cw?.deposit_enabled ?? null,
+        withdraw_enabled: cw?.withdraw_enabled ?? null,
+        source: cw?.source ?? 'unverified',
+        updated_at: cw?.updated_at ?? null,
+        networks: cw
+          ? Object.values(cw.networks).sort((a, b) => a.network.localeCompare(b.network))
+          : [],
+      };
+    });
+    return {
+      coin: target,
+      total_exchanges: results.length,
+      found_count: results.filter((r) => r.found).length,
+      open_both_count: results.filter(
+        (r) => r.deposit_enabled === true && r.withdraw_enabled === true,
+      ).length,
+      exchanges: results,
+    };
+  }
+
+  public async syncSingleExchange(exchangeId: string): Promise<{ ok: boolean; coins: number }> {
+    const meta = PUBLIC_EXCHANGES[exchangeId];
+    if (!meta) return { ok: false, coins: 0 };
+    await this.pollExchange(meta);
+    const coins = this.getWalletCount(exchangeId);
+    return { ok: coins > 0, coins };
+  }
+
   public getLastSyncAge(exchangeId: string): number | null {
     const ts = this.lastSync[exchangeId];
     return ts ? Math.max(0, Math.floor(Date.now() / 1000 - ts)) : null;
@@ -358,11 +424,21 @@ export class PublicWalletPoller {
           for (const [netName, netInfo] of Object.entries(rawNets)) {
             if (!netInfo || typeof netInfo !== 'object') continue;
             const norm = normalizeChain(netName);
+            const rawInfo = (netInfo.info ?? {}) as Record<string, unknown>;
+            const rawContract =
+              rawInfo.contractAddress ?? rawInfo.contract_address ?? rawInfo.contract ?? null;
             networks[norm] = {
               network: norm,
               deposit_enabled: toBool(netInfo.deposit),
               withdraw_enabled: toBool(netInfo.withdraw),
               withdraw_fee: toFloat(netInfo.fee),
+              min_withdraw: toFloat(
+                (netInfo.limits as Record<string, Record<string, unknown>> | undefined)?.withdraw?.min,
+              ),
+              contract_address: typeof rawContract === 'string' && rawContract ? rawContract : null,
+              confirmations: toFloat(
+                rawInfo.confirms ?? rawInfo.depositConfirm ?? rawInfo.depositConfirmations,
+              ),
             };
           }
         }
@@ -384,13 +460,28 @@ export class PublicWalletPoller {
 
   private async fetchDirectPublic(meta: ExchangeMeta): Promise<Record<string, CoinWalletStatus>> {
     if (!meta.wallet_endpoint) return {};
-    const resp = await fetch(meta.wallet_endpoint, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(25000),
-    });
+    const fetchOpts: RequestInit =
+      meta.id === 'cex'
+        ? {
+            method: 'POST',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: '{}',
+            signal: AbortSignal.timeout(25000),
+          }
+        : {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(25000),
+          };
+    const resp = await fetch(meta.wallet_endpoint, fetchOpts);
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status} from ${meta.wallet_endpoint}`);
     }
@@ -431,8 +522,10 @@ export class PublicWalletPoller {
             network: norm,
             deposit_enabled: d,
             withdraw_enabled: w,
-            withdraw_fee: toFloat(ch?.withdrawalMinFee),
+            withdraw_fee: toFloat(ch?.withdrawalMinFee ?? ch?.withdrawMinFee),
+            min_withdraw: toFloat(ch?.withdrawalMinSize ?? ch?.withdrawMinSize),
             contract_address: ch?.contractAddress || null,
+            confirmations: toFloat(ch?.confirms),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -456,7 +549,9 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.withdrawFee),
+            min_withdraw: toFloat(ch?.minWithdrawAmount),
             contract_address: ch?.contractAddress || null,
+            confirmations: toFloat(ch?.depositConfirm),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -519,6 +614,9 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.transactFeeWithdraw),
+            min_withdraw: toFloat(ch?.minWithdrawAmt),
+            contract_address: ch?.contractAddress || null,
+            confirmations: toFloat(ch?.numOfConfirmations),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -659,6 +757,9 @@ export class PublicWalletPoller {
             deposit_enabled: toBool(ch?.deposit_enabled),
             withdraw_enabled: toBool(ch?.withdraw_enabled),
             withdraw_fee: toFloat(ch?.withdrawal_fee),
+            min_withdraw: toFloat(ch?.min_withdraw_amount),
+            contract_address: ch?.contract_address || ch?.contract || null,
+            confirmations: toFloat(ch?.irreversible_confirmations ?? ch?.safe_confirmations),
           };
         }
         out[coin] = makeStatus(
@@ -669,18 +770,21 @@ export class PublicWalletPoller {
         );
       }
     } else if (exId === 'woo') {
+      // Live WOO X v1/public/token_network returns allow_deposit, allow_withdraw, withdrawal_fee, minimum_withdrawal, protocol
       for (const item of data?.rows ?? []) {
         const coin = String(item?.token ?? '').toUpperCase();
         if (!coin) continue;
-        const norm = normalizeChain(item?.network);
-        const d = toBool(item?.can_deposit);
-        const w = toBool(item?.can_withdraw);
+        const norm = normalizeChain(item?.protocol || item?.network);
+        const d = toBool(item?.allow_deposit ?? item?.can_deposit);
+        const w = toBool(item?.allow_withdraw ?? item?.can_withdraw);
         const cw = out[coin] ?? makeStatus(coin, false, false, {});
         cw.networks[norm] = {
           network: norm,
           deposit_enabled: d,
           withdraw_enabled: w,
-          withdraw_fee: toFloat(item?.withdraw_fee),
+          withdraw_fee: toFloat(item?.withdrawal_fee ?? item?.withdraw_fee),
+          min_withdraw: toFloat(item?.minimum_withdrawal),
+          contract_address: item?.contract_address || null,
         };
         cw.deposit_enabled = Boolean(cw.deposit_enabled) || d === true;
         cw.withdraw_enabled = Boolean(cw.withdraw_enabled) || w === true;
@@ -735,7 +839,9 @@ export class PublicWalletPoller {
               deposit_enabled: d,
               withdraw_enabled: w,
               withdraw_fee: toFloat(ch?.withdrawFee),
+              min_withdraw: toFloat(ch?.withdrawMin),
               contract_address: ch?.contractAddress || null,
+              confirmations: toFloat(ch?.minConfirm),
             };
           }
           const hasNets = Object.keys(nets).length > 0;
@@ -773,6 +879,7 @@ export class PublicWalletPoller {
           deposit_enabled: d,
           withdraw_enabled: w,
           withdraw_fee: toFloat(item?.withdraw_minfee),
+          min_withdraw: toFloat(item?.withdraw_minsize),
           contract_address: item?.contract_address || null,
         };
         cw.deposit_enabled = Boolean(cw.deposit_enabled) || d === true;
@@ -797,7 +904,9 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.withdrawFeeAmount),
+            min_withdraw: toFloat(ch?.withdrawMinAmount),
             contract_address: ch?.contract || null,
+            confirmations: toFloat(ch?.depositConfirmations),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -821,6 +930,9 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.withdrawFee),
+            min_withdraw: toFloat(ch?.minWithdrawalAmt),
+            contract_address: ch?.contractAddress || null,
+            confirmations: toFloat(ch?.numConfirmations),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -844,6 +956,9 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.withdrawFee),
+            min_withdraw: toFloat(ch?.minWithdrawAmount),
+            contract_address: ch?.contractAddress || null,
+            confirmations: toFloat(ch?.depositConfirm),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -866,7 +981,9 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.payout_fee),
+            min_withdraw: toFloat(ch?.payout_minimal_amount),
             contract_address: ch?.contract_address || null,
+            confirmations: toFloat(ch?.payin_confirmations),
           };
         }
         const hasNets = Object.keys(nets).length > 0;
@@ -887,6 +1004,7 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: fee,
+            confirmations: toFloat(item?.depositConfirmations),
           };
         }
         out[coin] = makeStatus(coin, d, w, nets);
@@ -909,6 +1027,8 @@ export class PublicWalletPoller {
             deposit_enabled: false,
             withdraw_enabled: false,
             withdraw_fee: null,
+            min_withdraw: toFloat(p?.min),
+            confirmations: toFloat(p?.currency_confirmations),
           };
           if (pType === 'deposit') existing.deposit_enabled = Boolean(existing.deposit_enabled) || enabled;
           if (pType === 'withdraw') existing.withdraw_enabled = Boolean(existing.withdraw_enabled) || enabled;
@@ -934,7 +1054,75 @@ export class PublicWalletPoller {
             deposit_enabled: d,
             withdraw_enabled: w,
             withdraw_fee: toFloat(ch?.withdrawFee),
+            min_withdraw: toFloat(ch?.minWithdraw),
+            contract_address: ch?.contractAddress || null,
           };
+        }
+        const hasNets = Object.keys(nets).length > 0;
+        out[coin] = makeStatus(coin, hasNets ? anyD : false, hasNets ? anyW : false, nets);
+      }
+    } else if (exId === 'digifinex' && Array.isArray(data?.data)) {
+      for (const item of data.data) {
+        const coin = String(item?.currency ?? '').toUpperCase();
+        if (!coin) continue;
+        const norm = normalizeChain(item?.chain || coin);
+        const d = toBool(item?.deposit_status);
+        const w = toBool(item?.withdraw_status);
+        const cw = out[coin] ?? makeStatus(coin, false, false, {});
+        cw.networks[norm] = {
+          network: norm,
+          deposit_enabled: d,
+          withdraw_enabled: w,
+          withdraw_fee: toFloat(item?.min_withdraw_fee),
+          min_withdraw: toFloat(item?.min_withdraw_amount),
+        };
+        cw.deposit_enabled = Boolean(cw.deposit_enabled) || d === true;
+        cw.withdraw_enabled = Boolean(cw.withdraw_enabled) || w === true;
+        out[coin] = cw;
+      }
+    } else if (exId === 'hollaex' && data?.coins && typeof data.coins === 'object') {
+      for (const [coinKey, info] of Object.entries<any>(data.coins)) {
+        if (!info || typeof info !== 'object') continue;
+        const coin = coinKey.toUpperCase();
+        const active = info.active !== false;
+        const d = active && toBool(info.allow_deposit) === true;
+        const w = active && toBool(info.allow_withdrawal) === true;
+        const nets: Record<string, NetworkStatus> = {};
+        const norm = normalizeChain(info.network || coin);
+        nets[norm] = {
+          network: norm,
+          deposit_enabled: d,
+          withdraw_enabled: w,
+          withdraw_fee: toFloat(info.withdrawal_fee),
+          min_withdraw: toFloat(info.min),
+        };
+        out[coin] = makeStatus(coin, d, w, nets);
+      }
+    } else if (exId === 'cex' && data?.ok === 'ok' && data?.data && typeof data.data === 'object') {
+      for (const [coinKey, info] of Object.entries<any>(data.data)) {
+        const coin = coinKey.toUpperCase();
+        const nets: Record<string, NetworkStatus> = {};
+        let anyD = false;
+        let anyW = false;
+        const blockchains = info?.blockchains;
+        if (blockchains && typeof blockchains === 'object') {
+          for (const [bcKey, bc] of Object.entries<any>(blockchains)) {
+            if (!bc || typeof bc !== 'object') continue;
+            const norm = normalizeChain(bc.type || bcKey);
+            const d = String(bc.deposit ?? '').toLowerCase() === 'enabled';
+            const w = String(bc.withdrawal ?? '').toLowerCase() === 'enabled';
+            if (d) anyD = true;
+            if (w) anyW = true;
+            nets[norm] = {
+              network: norm,
+              deposit_enabled: d,
+              withdraw_enabled: w,
+              withdraw_fee: toFloat(bc.withdrawalFee),
+              min_withdraw: toFloat(bc.minWithdrawal),
+              contract_address: bc.contract || null,
+              confirmations: toFloat(bc.depositConfirmations),
+            };
+          }
         }
         const hasNets = Object.keys(nets).length > 0;
         out[coin] = makeStatus(coin, hasNets ? anyD : false, hasNets ? anyW : false, nets);

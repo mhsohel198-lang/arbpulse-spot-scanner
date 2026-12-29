@@ -217,11 +217,47 @@ export interface ExchangeHealthItem {
   latency_ms: number | null;
   ticker_count: number;
   wallet_coins_count: number;
+  wallet_open_both?: number;
+  wallet_closed_any?: number;
+  wallet_networks_count?: number;
+  wallet_contracts_count?: number;
   wallet_last_sync_sec: number | null;
+  block_hint?: 'geo_waf' | 'rate_limit' | 'none';
   reconnect_count: number;
   error_count: number;
   last_error: string | null;
   last_heartbeat_sec: number | null;
+}
+
+export interface CoinLookupNetwork {
+  network: string;
+  deposit_enabled: boolean | null;
+  withdraw_enabled: boolean | null;
+  withdraw_fee: number | null;
+  min_withdraw?: number | null;
+  contract_address?: string | null;
+  confirmations?: number | null;
+}
+
+export interface CoinLookupExchangeRow {
+  exchange: string;
+  name: string;
+  code: string;
+  found: boolean;
+  matched_symbol: string | null;
+  deposit_enabled: boolean | null;
+  withdraw_enabled: boolean | null;
+  source: 'public_api' | 'ccxt' | 'unverified';
+  updated_at: number | null;
+  networks: CoinLookupNetwork[];
+}
+
+export interface CoinLookupResponse {
+  coin: string;
+  total_exchanges: number;
+  found_count: number;
+  open_both_count: number;
+  exchanges: CoinLookupExchangeRow[];
 }
 
 export interface ExchangeErrorEvent {
@@ -239,6 +275,9 @@ export interface HealthSnapshot {
   ws_connected_count: number;
   api_connected_count: number;
   error_exchange_count: number;
+  total_wallet_coins?: number;
+  total_wallet_networks?: number;
+  total_wallet_contracts?: number;
   exchanges: ExchangeHealthItem[];
   recent_errors: ExchangeErrorEvent[];
 }

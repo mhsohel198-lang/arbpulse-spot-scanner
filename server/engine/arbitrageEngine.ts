@@ -728,13 +728,20 @@ export class ArbitrageEngine {
       return b.net_pct - a.net_pct;
     });
 
-    // Background L2/L3 depth hydration for top live opportunities (non-blocking)
+    // Background L2/L3 depth hydration: prioritize Best S/A & $20+/$50+/$100+ targets, then top 80
     if (this.depthCache) {
-      for (const opp of opportunities.slice(0, 35)) {
+      const enqueuedOpps = opportunities.slice(0, 80);
+      for (const opp of enqueuedOpps) {
+        const isPriority =
+          opp.best_grade === 'S' ||
+          opp.best_grade === 'A' ||
+          Boolean(opp.target_20_feasible) ||
+          opp.target_50_feasible ||
+          opp.target_100_feasible;
         const buySym = `${opp.base}/${opp.buy_quote || opp.quote}`;
         const sellSym = `${opp.base}/${opp.sell_quote || opp.quote}`;
-        this.depthCache.enqueue(opp.buy_exchange, buySym);
-        this.depthCache.enqueue(opp.sell_exchange, sellSym);
+        this.depthCache.enqueue(opp.buy_exchange, buySym, isPriority);
+        this.depthCache.enqueue(opp.sell_exchange, sellSym, isPriority);
       }
     }
 

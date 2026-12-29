@@ -254,7 +254,7 @@ export const PUBLIC_EXCHANGES: Record<string, ExchangeMeta> = {
     ws_supported: false,
     taker_fee: 0.002,
     trade_url_template: 'https://www.digifinex.com/en-ww/trade/{quote}/{base}',
-    wallet_api_type: 'ccxt_public',
+    wallet_api_type: 'direct_public',
     wallet_endpoint: 'https://openapi.digifinex.com/v3/currencies',
   },
   hitbtc: {
@@ -287,7 +287,7 @@ export const PUBLIC_EXCHANGES: Record<string, ExchangeMeta> = {
     ws_supported: true,
     taker_fee: 0.002,
     trade_url_template: 'https://pro.hollaex.com/trade/{base_lower}-{quote_lower}',
-    wallet_api_type: 'ccxt_public',
+    wallet_api_type: 'direct_public',
     wallet_endpoint: 'https://api.hollaex.com/v2/constants',
   },
   bitvavo: {
@@ -309,7 +309,7 @@ export const PUBLIC_EXCHANGES: Record<string, ExchangeMeta> = {
     ws_supported: true,
     taker_fee: 0.0025,
     trade_url_template: 'https://trade.cex.io/terminal/{base}-{quote}',
-    wallet_api_type: 'ccxt_public',
+    wallet_api_type: 'direct_public',
     wallet_endpoint: 'https://trade.cex.io/api/spot/rest-public/get_processing_info',
   },
 

@@ -1,7 +1,10 @@
 /**
- * 24-Hour In-Memory Scan Analytics Store.
- * Tracks profitable opportunities with 5-minute deduplication and 48h retention.
+ * 24-Hour Persistent Scan Analytics Store.
+ * Tracks profitable opportunities with 5-minute deduplication and 48h retention,
+ * persisted atomically to disk so server restarts never lose analytics or CSV history.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { ArbitrageOpportunity, CompletedOpportunityRecord } from '../core/models';
 
 interface OpportunityEvent {
@@ -39,9 +42,73 @@ export class AnalyticsStore {
   private dedupWindowSec: number;
   private completedHistory: CompletedOpportunityRecord[] = [];
   private maxCompletedRecords = 1000;
+  private persistPath: string | null;
+  private saveTimer: NodeJS.Timeout | null = null;
+  private dirty = false;
 
-  constructor(dedupWindowSec = 300) {
+  constructor(dedupWindowSec = 300, persistPath: string | null = null) {
     this.dedupWindowSec = dedupWindowSec;
+    this.persistPath = persistPath;
+    if (this.persistPath) {
+      this.loadFromDisk();
+    }
+  }
+
+  private loadFromDisk(): void {
+    if (!this.persistPath) return;
+    try {
+      if (!fs.existsSync(this.persistPath)) return;
+      const raw = JSON.parse(fs.readFileSync(this.persistPath, 'utf-8'));
+      const cutoff = Date.now() / 1000 - 48 * 3600;
+      if (Array.isArray(raw?.events)) {
+        this.events = raw.events.filter(
+          (e: OpportunityEvent) => e && typeof e.ts === 'number' && e.ts >= cutoff,
+        );
+        for (const e of this.events) {
+          const prev = this.dedupCache.get(e.opp_id) ?? 0;
+          if (e.ts > prev) this.dedupCache.set(e.opp_id, e.ts);
+        }
+      }
+      if (Array.isArray(raw?.completedHistory)) {
+        this.completedHistory = raw.completedHistory
+          .filter(
+            (r: CompletedOpportunityRecord) =>
+              r && typeof r.vanished_at === 'number' && r.vanished_at >= cutoff,
+          )
+          .slice(0, this.maxCompletedRecords);
+      }
+    } catch {
+      // start fresh if file is corrupted or unreadable
+    }
+  }
+
+  private scheduleSave(): void {
+    if (!this.persistPath) return;
+    this.dirty = true;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.flushToDisk();
+    }, 5000);
+  }
+
+  public flushToDisk(): void {
+    if (!this.persistPath || !this.dirty) return;
+    this.dirty = false;
+    try {
+      const dir = path.dirname(this.persistPath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${this.persistPath}.tmp`;
+      const payload = JSON.stringify({
+        saved_at: Date.now() / 1000,
+        events: this.events,
+        completedHistory: this.completedHistory,
+      });
+      fs.writeFileSync(tmp, payload, 'utf-8');
+      fs.renameSync(tmp, this.persistPath);
+    } catch {
+      // ephemeral filesystem fallback — keep data in memory
+    }
   }
 
   public recordOpportunities(
@@ -73,6 +140,7 @@ export class AnalyticsStore {
     if (inserted > 0) {
       const cutoff = nowSec - 48 * 3600;
       this.events = this.events.filter((e) => e.ts >= cutoff);
+      this.scheduleSave();
     }
 
     return inserted;
@@ -94,12 +162,14 @@ export class AnalyticsStore {
       this.completedHistory = this.completedHistory
         .filter((r) => r.vanished_at >= cutoff)
         .slice(0, this.maxCompletedRecords);
+      this.scheduleSave();
     }
     return added;
   }
 
   public clearCompletedHistory(): void {
     this.completedHistory = [];
+    this.scheduleSave();
   }
 
   public getCompletedHistory(limit = 250) {

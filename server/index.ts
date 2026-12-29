@@ -41,6 +41,7 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const FRONTEND_DIST = path.join(ROOT_DIR, 'frontend', 'dist');
 const CONFIG_PATH = path.join(ROOT_DIR, 'data', 'config.json');
+const ANALYTICS_PATH = path.join(ROOT_DIR, 'data', 'analytics.json');
 
 const FEED_INTERVAL_SEC: Record<FeedMode, number> = {
   live: 2.0,
@@ -86,7 +87,7 @@ class ScannerState {
       this.connectors.fetchL2OrderBook(exId, sym, lim),
     );
     this.engine = new ArbitrageEngine(this.connectors, this.walletPoller, this.depthCache);
-    this.analytics = new AnalyticsStore();
+    this.analytics = new AnalyticsStore(300, ANALYTICS_PATH);
   }
 
   private loadConfig(): ScannerConfig {
@@ -128,6 +129,7 @@ class ScannerState {
     this.connectors.stop();
     this.futuresPoller.stop();
     this.walletPoller.stop();
+    this.analytics.flushToDisk();
   }
 
   public runScanOnce(broadcast = true) {
@@ -342,6 +344,30 @@ app.post('/api/health/restart/:exchangeId', (req, res) => {
     return;
   }
   res.json({ restarted: exchangeId });
+});
+
+app.get('/api/wallets/lookup/:coin', (req, res) => {
+  const { coin } = req.params;
+  if (!coin || coin.trim().length === 0) {
+    res.status(400).json({ detail: 'Coin symbol required' });
+    return;
+  }
+  res.json(state.walletPoller.lookupCoinAcrossExchanges(coin));
+});
+
+app.post('/api/wallets/sync/:exchangeId', async (req, res) => {
+  const { exchangeId } = req.params;
+  if (!(exchangeId in PUBLIC_EXCHANGES)) {
+    res.status(404).json({ detail: 'Unknown Phase 1 exchange' });
+    return;
+  }
+  const result = await state.walletPoller.syncSingleExchange(exchangeId);
+  res.json({ exchange: exchangeId, ...result });
+});
+
+app.post('/api/wallets/sync-all', async (_req, res) => {
+  void state.walletPoller.pollAllOnce();
+  res.json({ status: 'started', count: getAllPublicExchangeIds().length });
 });
 
 // ==================== STATIC FRONTEND SPA ====================

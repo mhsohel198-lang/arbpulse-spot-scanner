@@ -201,7 +201,12 @@ export interface ExchangeHealthStatus {
   latency_ms: number | null;
   ticker_count: number;
   wallet_coins_count: number;
+  wallet_open_both?: number;
+  wallet_closed_any?: number;
+  wallet_networks_count?: number;
+  wallet_contracts_count?: number;
   wallet_last_sync_sec: number | null;
+  block_hint?: 'geo_waf' | 'rate_limit' | 'none';
   reconnect_count: number;
   error_count: number;
   last_error: string | null;

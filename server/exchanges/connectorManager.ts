@@ -278,7 +278,12 @@ export class ExchangeConnectorManager implements TickerSource {
       timeout: 15000,
       options: { defaultType: 'spot' },
     });
-    const baseIntervalMs = exId === 'cex' ? 16_000 : 6_000;
+    const baseIntervalMs =
+      exId === 'cex'
+        ? 16_000
+        : exId === 'bitvavo' || exId === 'bitstamp' || exId === 'hollaex'
+          ? 8_000
+          : 5_500;
     let errBackoffMs = 12_000;
 
     try {
@@ -300,6 +305,7 @@ export class ExchangeConnectorManager implements TickerSource {
           h.api_connected = true;
           h.ws_connected = false;
           h.status = isFallback ? 'rest_fallback' : 'connected';
+          h.block_hint = 'none';
           h.latency_ms = Math.round(latency * 10) / 10;
           h.ticker_count = Object.keys(this.tickers[exId]).length;
           this.heartbeats[exId] = Date.now() / 1000;
@@ -314,8 +320,10 @@ export class ExchangeConnectorManager implements TickerSource {
           const msg = err instanceof Error ? err.message : String(err);
           this.recordError(exId, 'rest', msg);
           this.heartbeats[exId] = Date.now() / 1000;
-          const isRateOrGeo = /403|429|503|rate limit/i.test(msg);
-          await sleep(isRateOrGeo ? Math.max(errBackoffMs, 25_000) : errBackoffMs);
+          const isRateLimit = /429|rate limit|too many/i.test(msg);
+          const isGeoWaf = /403|503|cloudflare|forbidden|accessdenied|fetch failed|enotfound/i.test(msg);
+          h.block_hint = isRateLimit ? 'rate_limit' : isGeoWaf ? 'geo_waf' : 'none';
+          await sleep(isRateLimit || isGeoWaf ? Math.max(errBackoffMs, 30_000) : errBackoffMs);
           errBackoffMs = Math.min(errBackoffMs * 2, 60_000);
           continue;
         }
@@ -363,6 +371,7 @@ export class ExchangeConnectorManager implements TickerSource {
         h.api_connected = true;
         h.ws_connected = false;
         h.status = 'connected';
+        h.block_hint = 'none';
         h.latency_ms = Math.round(latency * 10) / 10;
         h.ticker_count = Object.keys(this.tickers[exId]).length;
         this.heartbeats[exId] = Date.now() / 1000;
@@ -374,13 +383,27 @@ export class ExchangeConnectorManager implements TickerSource {
         const msg = err instanceof Error ? err.message : String(err);
         this.recordError(exId, 'rest', msg);
         this.heartbeats[exId] = Date.now() / 1000;
-        await sleep(errBackoffMs);
+        const isRateLimit = /429|rate limit|too many/i.test(msg);
+        const isGeoWaf = /403|503|cloudflare|forbidden|fetch failed|enotfound/i.test(msg);
+        h.block_hint = isRateLimit ? 'rate_limit' : isGeoWaf ? 'geo_waf' : 'none';
+        await sleep(isGeoWaf || isRateLimit ? Math.max(errBackoffMs, 30_000) : errBackoffMs);
         errBackoffMs = Math.min(errBackoffMs * 2, 60_000);
         continue;
       }
       await sleep(6000);
     }
   }
+
+  private static readonly ALLOWED_QUOTES = new Set([
+    'USDT',
+    'USDC',
+    'USD',
+    'BTC',
+    'ETH',
+    'SOL',
+    'BNB',
+    'TRX',
+  ]);
 
   public ingestCcxtTickers(exId: string, rawTickers: Record<string, any>): number {
     if (!rawTickers || typeof rawTickers !== 'object') return 0;
@@ -392,12 +415,12 @@ export class ExchangeConnectorManager implements TickerSource {
       if (!sym.includes('/') || sym.includes(':') || !t || typeof t !== 'object') continue;
       const [base, quote] = sym.split('/', 2);
       const q = quote.toUpperCase();
-      if (q !== 'USDT' && q !== 'USDC' && q !== 'USD') continue;
+      if (!ExchangeConnectorManager.ALLOWED_QUOTES.has(q)) continue;
 
       const bid = Number(t.bid || t.last || 0);
       const ask = Number(t.ask || t.last || 0);
       const last = Number(t.last || bid || ask || 0);
-      if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0 || ask < bid * 0.5) {
+      if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask <= 0 || ask < bid * 0.99) {
         continue;
       }
 
@@ -442,11 +465,12 @@ export class ExchangeConnectorManager implements TickerSource {
       const q = quote.toUpperCase();
       const b = base.toUpperCase();
       if (
-        (q !== 'USDT' && q !== 'USDC' && q !== 'USD') ||
+        !ExchangeConnectorManager.ALLOWED_QUOTES.has(q) ||
         !Number.isFinite(bid) ||
         !Number.isFinite(ask) ||
         bid <= 0 ||
-        ask <= 0
+        ask <= 0 ||
+        ask < bid * 0.99
       ) {
         return;
       }
@@ -470,10 +494,12 @@ export class ExchangeConnectorManager implements TickerSource {
     if (exId === 'coinex') {
       for (const item of data?.data ?? []) {
         const mkt = String(item?.market ?? '');
-        for (const q of ['USDT', 'USDC']) {
+        for (const q of ['USDT', 'USDC', 'BTC', 'ETH']) {
           if (mkt.endsWith(q) && mkt.length > q.length) {
             const last = Number(item?.last || 0);
-            put(mkt.slice(0, -q.length), q, last, last, last, Number(item?.value || 0));
+            const bid = Number(item?.buy || last);
+            const ask = Number(item?.sell || last);
+            put(mkt.slice(0, -q.length), q, bid, ask, last, Number(item?.value || 0));
             break;
           }
         }
@@ -506,7 +532,7 @@ export class ExchangeConnectorManager implements TickerSource {
     } else if (exId === 'coincatch') {
       for (const item of data?.data ?? []) {
         const sym = String(item?.symbol ?? '');
-        for (const q of ['USDT', 'USDC']) {
+        for (const q of ['USDT', 'USDC', 'BTC', 'ETH']) {
           if (sym.endsWith(q) && sym.length > q.length) {
             const last = Number(item?.close || 0);
             const bid = Number(item?.buyOne || last);
@@ -552,7 +578,7 @@ export class ExchangeConnectorManager implements TickerSource {
       };
     };
 
-    // Try L3 (Coinbase, Bitstamp) or direct public L2 (CoinEx, BitMart, AscendEX, CoinCatch, EXMO)
+    // Try L3 (Coinbase, Bitstamp, Bitfinex) or direct public L2 (all 23 Phase 1 exchanges)
     const direct = await fetchDirectOrL3OrderBook(exId, symbol, limit);
     if (direct && (direct.bids.length > 0 || direct.asks.length > 0)) {
       return {
@@ -580,7 +606,7 @@ export class ExchangeConnectorManager implements TickerSource {
     if (!ex) {
       ex = new CcxtCtor({
         enableRateLimit: true,
-        timeout: 6000,
+        timeout: 8000,
         options: { defaultType: 'spot' },
       });
       this.l2Clients.set(exId, ex);
@@ -589,7 +615,7 @@ export class ExchangeConnectorManager implements TickerSource {
     try {
       const ob = await withTimeout<any>(
         ex.fetchOrderBook(symbol, limit),
-        12000,
+        10000,
         `${exId} fetchOrderBook`,
       );
       return {
@@ -623,12 +649,23 @@ export class ExchangeConnectorManager implements TickerSource {
     let wsUp = 0;
     let apiUp = 0;
     let errEx = 0;
+    let totalWalletCoins = 0;
+    let totalContracts = 0;
+    let totalNetworks = 0;
 
     for (const [exId, h] of Object.entries(this.health)) {
       h.enabled_buy = buySet.has(exId);
       h.enabled_sell = sellSet.has(exId);
-      h.wallet_coins_count = this.walletPoller.getWalletCount(exId);
+      const cov = this.walletPoller.getCoverageStats(exId);
+      h.wallet_coins_count = cov.coins;
+      h.wallet_open_both = cov.open_both;
+      h.wallet_closed_any = cov.closed_any;
+      h.wallet_networks_count = cov.networks;
+      h.wallet_contracts_count = cov.contract_addresses;
       h.wallet_last_sync_sec = this.walletPoller.getLastSyncAge(exId);
+      totalWalletCoins += cov.coins;
+      totalContracts += cov.contract_addresses;
+      totalNetworks += cov.networks;
       const hb = this.heartbeats[exId];
       h.last_heartbeat_sec = hb ? Math.max(0, Math.floor(now - hb)) : null;
       if (h.ws_connected) wsUp += 1;
@@ -645,6 +682,9 @@ export class ExchangeConnectorManager implements TickerSource {
       ws_connected_count: wsUp,
       api_connected_count: apiUp,
       error_exchange_count: errEx,
+      total_wallet_coins: totalWalletCoins,
+      total_wallet_networks: totalNetworks,
+      total_wallet_contracts: totalContracts,
       exchanges: items,
       recent_errors: this.errors.slice(0, 60),
     };

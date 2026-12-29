@@ -252,13 +252,17 @@ export async function fetchDirectOrL3OrderBook(
   if (!base || !quote) return null;
   const B = base.toUpperCase();
   const Q = quote.toUpperCase();
-  const headers = { 'User-Agent': 'SpreadDesk-ArbitrageScanner/1.0' };
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    Accept: 'application/json',
+  };
 
   const normalizeLevels = (rows: any[], asc: boolean): [number, number][] => {
     const out: [number, number][] = [];
     for (const r of rows ?? []) {
       const px = Number(Array.isArray(r) ? r[0] : r?.price);
-      const qty = Number(Array.isArray(r) ? r[1] : r?.size ?? r?.amount ?? r?.qty);
+      const qty = Number(Array.isArray(r) ? r[1] : r?.quantity ?? r?.size ?? r?.amount ?? r?.qty);
       if (px > 0 && qty > 0) out.push([px, qty]);
     }
     out.sort((a, b) => (asc ? a[0] - b[0] : b[0] - a[0]));
@@ -596,6 +600,144 @@ export async function fetchDirectOrL3OrderBook(
           };
         }
       }
+    } else if (exId === 'woo') {
+      const resp = await fetch(
+        `https://api.woo.org/v1/public/orderbook/SPOT_${B}_${Q}?max_level=${limit}`,
+        { headers, signal: AbortSignal.timeout(5000) },
+      );
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        if (d?.success && (Array.isArray(d.bids) || Array.isArray(d.asks))) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(d.bids, false),
+            asks: normalizeLevels(d.asks, true),
+            fetched_at: Date.now(),
+            source: 'woo_l2',
+          };
+        }
+      }
+    } else if (exId === 'bitrue') {
+      const resp = await fetch(
+        `https://openapi.bitrue.com/api/v1/depth?symbol=${B}${Q}&limit=${limit}`,
+        { headers, signal: AbortSignal.timeout(5000) },
+      );
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        if (Array.isArray(d?.bids) || Array.isArray(d?.asks)) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(d.bids, false),
+            asks: normalizeLevels(d.asks, true),
+            fetched_at: Date.now(),
+            source: 'bitrue_l2',
+          };
+        }
+      }
+    } else if (exId === 'digifinex') {
+      const resp = await fetch(
+        `https://openapi.digifinex.com/v3/order_book?symbol=${B.toLowerCase()}_${Q.toLowerCase()}&limit=${limit}`,
+        { headers, signal: AbortSignal.timeout(5000) },
+      );
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        if (Array.isArray(d?.bids) || Array.isArray(d?.asks)) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(d.bids, false),
+            asks: normalizeLevels(d.asks, true),
+            fetched_at: Date.now(),
+            source: 'digifinex_l2',
+          };
+        }
+      }
+    } else if (exId === 'hitbtc' || exId === 'bequant') {
+      const host = exId === 'hitbtc' ? 'https://api.hitbtc.com' : 'https://api.bequant.io';
+      const resp = await fetch(`${host}/api/3/public/orderbook/${B}${Q}?depth=${limit}`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        if (Array.isArray(d?.bid) || Array.isArray(d?.ask)) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(d.bid, false),
+            asks: normalizeLevels(d.ask, true),
+            fetched_at: Date.now(),
+            source: `${exId}_l2`,
+          };
+        }
+      }
+    } else if (exId === 'hollaex') {
+      const pairKey = `${B.toLowerCase()}-${Q.toLowerCase()}`;
+      const resp = await fetch(`https://api.hollaex.com/v2/orderbook?symbol=${pairKey}`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        const book = d?.[pairKey];
+        if (book && (Array.isArray(book.bids) || Array.isArray(book.asks))) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(book.bids, false),
+            asks: normalizeLevels(book.asks, true),
+            fetched_at: Date.now(),
+            source: 'hollaex_l2',
+          };
+        }
+      }
+    } else if (exId === 'bitvavo') {
+      const resp = await fetch(
+        `https://api.bitvavo.com/v2/${B}-${Q}/book?depth=${limit}`,
+        { headers, signal: AbortSignal.timeout(5000) },
+      );
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        if (Array.isArray(d?.bids) || Array.isArray(d?.asks)) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(d.bids, false),
+            asks: normalizeLevels(d.asks, true),
+            fetched_at: Date.now(),
+            source: 'bitvavo_l2',
+          };
+        }
+      }
+    } else if (exId === 'cex') {
+      const resp = await fetch('https://trade.cex.io/api/spot/rest-public/get_order_book', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pair: `${B}-${Q}` }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (resp.ok) {
+        const d = (await resp.json()) as any;
+        if (d?.ok === 'ok' && d?.data) {
+          return {
+            exchange: exId,
+            symbol,
+            level: 'L2',
+            bids: normalizeLevels(d.data.bids, false),
+            asks: normalizeLevels(d.data.asks, true),
+            fetched_at: Date.now(),
+            source: 'cex_l2',
+          };
+        }
+      }
     }
   } catch {
     return null;
@@ -623,9 +765,9 @@ export type OrderBookFetcherFn = (
 export class OrderBookDepthCache {
   private cache = new Map<string, CachedOrderBook>();
   private inFlight = new Set<string>();
-  private queue: { exchange: string; symbol: string }[] = [];
+  private queue: { exchange: string; symbol: string; priority: boolean }[] = [];
   private activeWorkers = 0;
-  private readonly maxConcurrency = 4;
+  private readonly maxConcurrency = 8;
   private readonly ttlMs = 15_000;
   private fetcher: OrderBookFetcherFn;
 
@@ -646,16 +788,24 @@ export class OrderBookDepthCache {
     return entry;
   }
 
-  public enqueue(exchange: string, symbol: string): void {
+  public enqueue(exchange: string, symbol: string, priority = false): void {
     if (!PUBLIC_EXCHANGES[exchange]) return;
     const k = this.key(exchange, symbol);
     const existing = this.cache.get(k);
     if (existing && Date.now() - existing.fetched_at < this.ttlMs) return;
     if (this.inFlight.has(k)) return;
-    if (this.queue.length >= 60) return;
+    if (this.queue.length >= 160 && !priority) return;
 
     this.inFlight.add(k);
-    this.queue.push({ exchange, symbol });
+    if (priority) {
+      this.queue.unshift({ exchange, symbol, priority: true });
+      if (this.queue.length > 200) {
+        const dropped = this.queue.pop();
+        if (dropped) this.inFlight.delete(this.key(dropped.exchange, dropped.symbol));
+      }
+    } else {
+      this.queue.push({ exchange, symbol, priority: false });
+    }
     this.pump();
   }
 
